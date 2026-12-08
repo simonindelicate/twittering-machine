@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Twittering Machine</title>
+<style>
+html,body{margin:0;height:100%;background:#1d1915;overflow:hidden;font-family:Georgia,'Times New Roman',serif}
+#stage{position:fixed;inset:0;width:100%;height:100%;display:block}
+body.idle,body.idle *{cursor:none}
+#wake{position:fixed;inset:0;display:flex;align-items:flex-end;justify-content:center;padding-bottom:10vh;cursor:pointer;z-index:5}
+#wake span{background:rgba(244,232,206,.86);color:#2a1f16;font-style:italic;font-size:clamp(17px,2.4vh,28px);padding:.5em 1.1em;border-radius:2px;box-shadow:0 2px 18px rgba(0,0,0,.3)}
+#thought{position:fixed;z-index:3;pointer-events:none;color:#241a12;font-style:italic;text-align:center;opacity:0;transition:opacity 2.5s;line-height:1.35;text-shadow:0 0 10px rgba(245,233,205,.95),0 0 3px rgba(245,233,205,.95)}
+#panel{position:fixed;top:0;right:0;bottom:0;width:460px;-webkit-overflow-scrolling:touch;max-width:100vw;background:rgba(18,16,14,.95);color:#e8dfcf;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;overflow-y:auto;z-index:10;padding:14px 16px 60px;box-sizing:border-box;border-left:1px solid #3a332b}
+#panel[hidden]{display:none}
+#panel h1{font:italic 20px Georgia,serif;margin:0 0 4px;color:#f2e6cf}
+#panel h2{font:600 11px/1 ui-monospace,monospace;letter-spacing:.12em;text-transform:uppercase;color:#d9a05b;margin:18px 0 8px;border-top:1px solid #3a332b;padding-top:12px}
+#panel label{display:grid;grid-template-columns:170px 1fr;align-items:center;gap:8px;margin:4px 0}
+#panel input[type=text],#panel input[type=password],#panel input[type=number],#panel select,#panel textarea{background:#26221d;color:#efe6d6;border:1px solid #4a4137;border-radius:3px;padding:4px 6px;font:inherit;width:100%;box-sizing:border-box}
+#panel input[type=range]{width:100%}
+#panel input[type=checkbox]{justify-self:start}
+#panel textarea{min-height:120px;resize:vertical}
+#panel button{background:#3a2f24;color:#f3e7d2;border:1px solid #6b5640;border-radius:3px;padding:5px 9px;font:inherit;cursor:pointer;margin:2px 4px 2px 0}
+#panel button:hover{background:#4d3e2f}
+#panel button.warn{border-color:#8a3b2b;color:#f0b9a8}
+#panel p{margin:6px 0}
+.row{display:flex;flex-wrap:wrap;gap:2px;margin:6px 0}
+.stat{display:grid;grid-template-columns:120px 1fr;gap:2px 10px}
+.stat b{font-weight:normal;color:#a99a85}
+#meters{width:100%;height:110px;background:#100e0c;border:1px solid #3a332b;display:block}
+.motif{display:grid;grid-template-columns:38px 140px 1fr;gap:8px;align-items:center;padding:3px 0;border-bottom:1px solid #2a251f;cursor:pointer}
+.motif:hover{background:#221e1a}
+.motif canvas{width:140px;height:26px;background:#14110f}
+#diag{position:fixed;left:12px;bottom:12px;z-index:4;background:rgba(18,16,14,.82);color:#efe3cc;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;padding:8px 10px;border-radius:3px;max-width:min(560px,90vw);pointer-events:none}
+#diag .bar{position:relative;height:8px;background:#3a332b;margin-bottom:6px}#diag .bar i{position:absolute;left:0;top:0;bottom:0}#diag .bar b{position:absolute;top:-3px;bottom:-3px;width:2px;background:#fff}
+#admin{position:fixed;top:10px;right:10px;z-index:9;width:44px;height:44px;border-radius:50%;border:1px solid rgba(255,255,255,.25);background:rgba(18,16,14,.55);color:#efe3cc;font-size:22px;line-height:1;cursor:pointer;opacity:.55}
+#admin:hover{opacity:1}
+@media (max-width:560px){#panel label{grid-template-columns:1fr;gap:2px}#panel{font-size:13px}#panel button{padding:8px 11px}}
+#log{max-height:240px;overflow-y:auto;background:#100e0c;border:1px solid #3a332b;padding:6px;white-space:pre-wrap}
+#log .err{color:#e48a6e}#log .good{color:#a6d18b}
+.hint{color:#8e826f;font-size:11px;margin:4px 0}
+.sec{border-left:2px solid #6b5640;padding-left:8px;margin:4px 0}
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="thought"></div>
+<div id="diag" hidden></div>
+<button id="admin" hidden aria-label="Control panel">⚙</button>
+<div id="wake"><span>touch to wake the machine</span></div>
+
+<div id="panel" hidden>
+  <h1>Twittering Machine</h1>
+  <div class="hint">` or § toggles this panel · F fullscreen · D diagnostics on the painting · Z sleep / wake · ⚙ button (top right) on phones · on a touch screen, tap the top-left corner five times</div>
+  <div class="row"><button id="bStart">Wake (start audio)</button><button id="bSleep">Sleep</button><button id="bFull">Fullscreen</button><button id="bClose">Close panel</button></div>
+
+  <h2>State</h2>
+  <div class="stat" id="stat"></div>
+
+  <h2>Listening</h2>
+  <canvas id="meters" width="860" height="220"></canvas>
+  <div class="hint">amber line: salience · dashed: start threshold, lower: end threshold · dots: detected pitch (blue = its own voice, ignored)</div>
+  <div id="heard" class="hint"></div>
+  <div class="row"><button id="bCal">Calibrate room (8 s of quiet)</button></div>
+  <label>Show diagnostics on painting<input type="checkbox" data-k="showDiag"></label>
+  <label>Pitch confidence (0–1)<input type="number" step="0.02" data-k="pitchConfidence"></label>
+  <label>Melody simplicity<input type="number" step="1" data-k="melodySimplicity"></label>
+  <label>Out-of-key cost<input type="number" step="0.05" data-k="outOfKeyCost"></label>
+  <label>Shortest note (s)<input type="number" step="0.01" data-k="minNoteSec"></label>
+  <div class="hint">Simplicity is the cost of changing note: higher values ignore more wobble and give fewer, steadier notes; lower values follow quick runs more closely. 10 suits untrained singing; try 5–6 for clean whistling or instruments. Out-of-key cost is how reluctantly it accepts notes outside the key it judges the phrase to be in: 0 means fully chromatic, higher pulls more towards the key.</div>
+  <label>Find melody in accompanied sound<input type="checkbox" data-k="predominantPitch"></label>
+  <label>Phrase ends after (s of quiet)<input type="number" step="0.1" data-k="phraseEndSec"></label>
+  <label>Split at rests longer than (s)<input type="number" step="0.1" data-k="splitRestSec"></label>
+  <div class="hint">Everything between two silences of "phrase ends after" length is one phrase, up to 24 notes. Longer performances are divided at their longest rest.</div>
+  <label>Sing back what it hears first<input type="checkbox" data-k="echoFirst"></label>
+  <label>Reply after (s of quiet)<input type="number" step="0.1" data-k="replyDelay"></label>
+  <label>Wait after music (s)<input type="number" step="0.5" data-k="waitAfterMusic"></label>
+  <label>Stop singing if interrupted<input type="checkbox" data-k="interruptible"></label>
+  <div class="hint">When it hears a melody it first sings it straight back at the same pitch and timing, then learns it. Otherwise it only sings or replays when nobody has made music for the "wait after music" time and does one thing at a time. The drone always plays underneath.</div>
+  <label>Microphone<select data-k="micDevice"><option value="">default</option></select></label>
+  <label>Salience threshold<input type="number" step="0.1" data-k="threshold"></label>
+  <label>End ratio (hysteresis)<input type="number" step="0.05" data-k="hysteresis"></label>
+  <label>Habituation time (s)<input type="number" step="1" data-k="habituationSec"></label>
+  <label>Minimum level (dBFS)<input type="number" step="1" data-k="minLevelDb"></label>
+  <label>Speech<select data-k="speechMode"><option value="discard">discard</option><option value="granulate">keep, granulated only</option><option value="keep">keep intact</option></select></label>
+  <label>Keep audio of melodies<input type="checkbox" data-k="keepMelodicAudio"></label>
+  <label>Max stored sounds<input type="number" step="10" data-k="maxSamples"></label>
+
+  <h2>Learning</h2>
+  <label>Run length (days)<input type="number" step="0.5" data-k="runDays"></label>
+  <label>Plasticity at start<input type="number" step="0.05" data-k="plasticityStart"></label>
+  <label>Plasticity floor<input type="number" step="0.01" data-k="plasticityFloor"></label>
+  <label>Plasticity override<input type="number" step="0.05" data-k="plasticityOverride"></label>
+  <div class="hint">−1 follows the run clock; a value from 0 to 1 fixes it.</div>
+  <label>Musicality boost<input type="number" step="0.1" data-k="musicalityBoost"></label>
+  <div class="hint">Extra weight given to phrases that sound like finished music (clear key, an ending that lands, mostly stepwise, simple rhythm, a repeated figure, sung with conviction). 1 means the most musical phrases count up to twice as much as noise; 0 turns it off.</div>
+  <label>Merge distance<input type="number" step="0.05" data-k="mergeDist"></label>
+  <label>Weight kept per hour<input type="number" step="0.01" data-k="decayPerHour"></label>
+
+  <h2>Soundscape</h2>
+  <label>Master<input type="range" min="0" max="1" step="0.01" data-k="masterVol"></label>
+  <label>Bed<input type="range" min="0" max="1" step="0.01" data-k="bedVol"></label>
+  <label>Bird voice<input type="range" min="0" max="1" step="0.01" data-k="voiceVol"></label>
+  <label>Remembered sounds<input type="range" min="0" max="1" step="0.01" data-k="samplesVol"></label>
+  <label>Density<input type="range" min="0" max="1" step="0.01" data-k="density"></label>
+  <label>Presence<select data-k="presenceMode"><option value="off">ignore observers</option><option value="watched">sings more when watched</option><option value="alone">sings more when alone</option></select></label>
+  <label>Camera (face presence)<input type="checkbox" data-k="camera"></label>
+  <label>Visual fracture<input type="range" min="0" max="2" step="0.05" data-k="glitch"></label>
+  <label>Show thoughts on painting<input type="checkbox" data-k="showThoughts"></label>
+  <label>Autostart on load<input type="checkbox" data-k="autostart"></label>
+  <label>MediaPipe version<input type="text" data-k="mpVersion"></label>
+
+  <h2>Repertoire</h2>
+  <div id="rep"></div>
+  <div class="hint">click a phrase to hear the bird sing it</div>
+
+  <h2>Composition</h2>
+  <label>Use server composer<select data-k="composerServer"><option value="off">never (use the key below)</option><option value="auto">automatic (on when hosted online)</option><option value="on">always</option></select></label>
+  <label>Server composer address<input type="text" data-k="serverUrl"></label>
+  <div class="hint">Hosted online, the page asks its own /api/compose function, which holds the API key, so no key is ever in the page. Run locally, it uses the key entered below.</div>
+  <label>Composer<select data-k="provider"><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option></select></label>
+  <label>OpenAI API key<input type="password" data-k="openaiKey" autocomplete="off"></label>
+  <label>OpenAI model<input type="text" data-k="openaiModel"></label>
+  <label>Anthropic API key<input type="password" data-k="apiKey" autocomplete="off"></label>
+  <label>Anthropic model<input type="text" data-k="model"></label>
+  <label>Arrange every (min)<input type="number" step="5" data-k="arrangeEveryMin"></label>
+  <label>Auto-arrange<input type="checkbox" data-k="autoArrange"></label>
+  <div class="hint">Canon / disposition — appended to the composer's system prompt</div>
+  <textarea data-k="canon" placeholder="Paste the bird's fable or disposition here."></textarea>
+  <div class="row"><button id="bArrange">Arrange now</button><button id="bAudition">Audition</button></div>
+  <label>Version<select id="verSel"></select></label>
+  <div id="comp"></div>
+  <div class="row"><button id="bMidi">MIDI</button><button id="bXml">MusicXML</button><button id="bWav">Guide WAV</button><button id="bWavMel">Melody-only WAV</button><button id="bWavBird">Bird WAV</button></div>
+  <label>Bird WAV: with drone<input type="checkbox" data-k="exportDrone"></label>
+  <label>Bird WAV: with session sounds<input type="checkbox" data-k="exportSamples"></label>
+  <div class="hint">The melody-only WAV is the cleanest input for a melody-conditioned model such as MusicGen-melody.</div>
+
+  <h2>Archive</h2>
+  <div class="row"><button id="bExport">Export state JSON</button><button id="bImport">Import state JSON</button><button id="bReset" class="warn">Reset run…</button></div>
+  <input type="file" id="fImport" accept="application/json" hidden>
+
+  <h2>Log</h2>
+  <div id="log"></div>
+</div>
+
+<script>
+/*DATA*/
+</script>
+<script>
+/*MAIN*/
+</script>
+</body>
+</html>

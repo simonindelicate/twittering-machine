@@ -1,0 +1,136 @@
+# Twittering Machine
+
+A mechanical songbird that listens to the people around it. When someone whistles, sings or plays a tune,
+the bird sings it straight back in its own voice and then learns it: blending it with what it already
+knows, slowly losing its flexibility over the run of an exhibition until its song crystallises, and
+periodically composing a single, ongoing piece from everything it has been taught. Its body is a
+watercolour after Paul Klee's [Twittering Machine](https://www.moma.org/collection/works/37347) (1922),
+cut into layers that move, flutter and fracture as it attends, learns and sings.
+
+The whole work is one self-contained page, `index.html`, with no build step needed to run it.
+
+## Running it
+
+Open `index.html` in Chrome. Run locally, it works straight from the file; for the cleanest audio
+capture, serve the folder instead (`python -m http.server`) and open `http://localhost:8000`.
+
+Click the painting to wake the machine and allow the microphone. Then whistle or sing a short tune and
+leave a second of quiet: the bird sings it back, and the notes fly into its gears as it learns.
+
+Browsers only allow the microphone on secure pages, so anywhere other than your own machine the page
+must be served over **https**.
+
+## Hosting
+
+**Any static host.** Upload `index.html` and nothing else. GitHub Pages works: in this repository's
+Settings → Pages, choose *Deploy from a branch*, `main`, `/ (root)`, and the page appears at
+`https://<user>.github.io/twittering-machine/`. Hosts that show your page inside their own frame (some
+"instant HTML" services do) block the microphone; use one that serves the page at its own address.
+
+**Netlify, with the API key kept off the page.** The repository also contains a Netlify function,
+`netlify/functions/compose.mjs`, which holds the composer's API key on the server. Deploy with the
+Netlify CLI (`npx netlify-cli deploy --prod`; drag-and-drop deploys do not run functions), set
+`OPENAI_API_KEY` (and optionally `OPENAI_MODEL`, or `PROVIDER=anthropic` with `ANTHROPIC_API_KEY` and
+`ANTHROPIC_MODEL`) in the site's environment variables, and set **Use server composer** to *automatic*
+in the control panel. The function only accepts the bird's own arrangement requests. Set a monthly
+budget on the API project as well, since the function is publicly reachable.
+
+Each browser that runs the page has its own bird: what it learns is stored in that browser
+(`localStorage` and IndexedDB). For a gallery that is what you want — the kiosk's bird learns from the
+room — but visitors opening the site on their own phones each get a separate, empty bird.
+
+## Controls
+
+On your own computer every control below is available. On a public address they only work when the
+address ends in `?admin` (or `#admin`), so visitors get only the painting and the touch to wake it.
+
+| Key / gesture | Action |
+|---|---|
+| `` ` `` or `§` | open or close the control panel |
+| ⚙ button, top right (admin addresses only) | open the panel on a phone |
+| five taps in the top-left corner | open the panel on a touch screen |
+| `D` | diagnostics on the painting: attention meter, pitch, the notes it last heard |
+| `Z` | sleep / wake |
+| `F` | fullscreen |
+| `Esc` | close the panel |
+
+While asleep the bird stops listening, singing and replaying, its eye closes, and the painting invites
+a touch to wake it; it keeps everything it has learned.
+
+## How it works
+
+**Attention.** The microphone is analysed continuously (about every 21 ms). Each moment gets a
+*salience* score from how unlike the recent sound of the room it is (the bird habituates to steady
+noise over about 12 seconds), how loud it is above the noise floor, and what kind of sound MediaPipe's
+YAMNet classifier says it is (whistling, singing and birdsong count for more; hum and traffic for
+less). When salience crosses the threshold, the bird starts attending; one second of quiet ends the
+passage. Its own voice is recognised by pitch and ignored, and anything heard over its own replays is
+treated as itself.
+
+**Finding the melody.** Pitch is tracked with YIN, falling back to a harmonic-product-spectrum estimate
+of the strongest line when the sound is accompanied. The bird does not transcribe: it looks for the
+simplest plausible melody. The pitch track is smoothed over a vibrato cycle, folded into one register,
+corrected for the singer's own tuning, and then a Viterbi search finds the sequence of notes that
+explains it most cheaply, where every change of note and every leap costs something, changes are
+cheaper where a note is audibly re-sung, and notes outside the phrase's key cost a little more. The
+key is chosen by trying all twelve over the whole phrase. Vibrato, scoops, drift and octave errors cost
+more to follow than to ignore, so they disappear; out-of-key notes the voice really sings survive.
+
+**Replying.** Every melody it hears is sung straight back at its own pitch names and timing, lifted
+into the bird's whistling register — then it is learned.
+
+**Learning.** A phrase is stored as intervals and relative durations. If it is close to a phrase the
+bird already knows, the two merge and the known phrase gains weight and drifts towards the new
+performance; otherwise it is added. How readily new phrases are admitted, and how far merges drift,
+both follow *plasticity*, which falls over the run (14 days by default). Phrases that sound like
+finished music — a clear key, an ending that lands, mostly stepwise movement, simple rhythm, a figure
+that recurs, sung with conviction — gain up to twice the weight; trills, two-note flickers and
+unsingably fast notes score low. Weights decay slowly and unreinforced phrases are forgotten.
+Non-melodic sounds that catch its attention are kept as short recordings (speech only ever replayed
+chopped up beyond intelligibility).
+
+**Singing.** Under a constant drone whose harmony follows the pitches the room has produced, the bird
+sings learned phrases, recombinations of them (accepted only when they resolve), and chopped or
+filtered replays of the sounds it has kept — one thing at a time, and only when the room has been quiet
+for a few seconds. If someone starts making music while it sings, it stops.
+
+**Composing.** Every hour (or on *Arrange now*), the strongest twelve phrases, the room's key, the
+state of the run and the previous version are sent to a language model (OpenAI or Anthropic), which
+returns an arrangement: sections built on particular phrases, with transformations, harmony, dynamics
+and texture, plus a short thought in the bird's voice that fades in over the painting. Without a key,
+a rule-based arranger is used. Each version can be auditioned and exported as MIDI, MusicXML, a guide
+WAV, a melody-only WAV, or a *Bird WAV*: the composition sung in the bird's own voice, optionally over
+the drone and with fragments of the session's kept sounds.
+
+## Repository layout
+
+```
+index.html                  the work: built, self-contained, ready to host
+src/main.js                 everything the page does
+src/shell.html              page markup, styles and control panel
+assets/painting.png         the source painting
+assets/plate.webp           the painting with its moving parts removed
+assets/atlas.webp/.json     the moving parts as sprites, with positions and pivots
+build.py                    inlines src/ and assets/ into index.html
+tools/make_layers.py        cuts the painting into plate + sprites (only if the painting changes)
+tools/regions.json          outlines used for the cut
+tests/make_test_audio.py    synthetic whistled, sung, off-key and minor-key recordings
+tests/listen.py             plays a recording into the page and prints what the bird heard
+netlify/, netlify.toml      optional server-side composer for Netlify
+```
+
+## Building and testing
+
+Edit `src/main.js` or `src/shell.html`, then run `python build.py` to regenerate `index.html`.
+If the painting or the cut-outs change, run `python tools/make_layers.py` first (needs `opencv-python`
+and `numpy`).
+
+To check the listening pipeline, generate the test recordings and play one in:
+
+```
+python tests/make_test_audio.py
+python tests/listen.py tests/audio/minor.wav
+```
+
+`listen.py` needs Python Playwright and Chrome; it prints each event with the notes the bird took from
+it. The expected melodies are noted beside each phrase in `make_test_audio.py`.
