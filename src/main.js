@@ -1613,7 +1613,7 @@ const P = {
     });
     addEventListener('keydown', e => {
       if (e.target.matches && e.target.matches('input,textarea,select')) return;
-      if (e.key === '`' || e.key === '§' || e.key === '¬') { e.preventDefault(); this.toggle(); }
+      if (e.key === '`' || e.key === '§' || e.key === '¬' || e.key === 'p' || e.key === 'P') { e.preventDefault(); this.toggle(); }
       else if (e.key === 'f' || e.key === 'F') toggleFull();
       else if ((e.key === 'd' || e.key === 'D') && ADMIN) { S.showDiag = !S.showDiag; saveSettings(); this.syncInputs(); }
       else if (e.key === 'Escape' && this.open) this.toggle(false);

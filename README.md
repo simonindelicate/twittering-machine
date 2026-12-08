@@ -46,7 +46,7 @@ address ends in `?admin` (or `#admin`), so visitors get only the painting and th
 
 | Key / gesture | Action |
 |---|---|
-| `` ` `` or `§` | open or close the control panel |
+| `P` (or `` ` `` / `§`) | open or close the control panel |
 | ⚙ button, top right (admin addresses only) | open the panel on a phone |
 | five taps in the top-left corner | open the panel on a touch screen |
 | `D` | diagnostics on the painting: attention meter, pitch, the notes it last heard |

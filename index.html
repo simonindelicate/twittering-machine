@@ -51,7 +51,7 @@ body.idle,body.idle *{cursor:none}
 
 <div id="panel" hidden>
   <h1>Twittering Machine</h1>
-  <div class="hint">` or § toggles this panel · F fullscreen · D diagnostics on the painting · Z sleep / wake · ⚙ button (top right) on phones · on a touch screen, tap the top-left corner five times</div>
+  <div class="hint">P (or ` / §) toggles this panel · F fullscreen · D diagnostics on the painting · Z sleep / wake · ⚙ button (top right) on phones · on a touch screen, tap the top-left corner five times</div>
   <div class="row"><button id="bStart">Wake (start audio)</button><button id="bSleep">Sleep</button><button id="bFull">Fullscreen</button><button id="bClose">Close panel</button></div>
 
   <h2>State</h2>
@@ -1764,7 +1764,7 @@ const P = {
     });
     addEventListener('keydown', e => {
       if (e.target.matches && e.target.matches('input,textarea,select')) return;
-      if (e.key === '`' || e.key === '§' || e.key === '¬') { e.preventDefault(); this.toggle(); }
+      if (e.key === '`' || e.key === '§' || e.key === '¬' || e.key === 'p' || e.key === 'P') { e.preventDefault(); this.toggle(); }
       else if (e.key === 'f' || e.key === 'F') toggleFull();
       else if ((e.key === 'd' || e.key === 'D') && ADMIN) { S.showDiag = !S.showDiag; saveSettings(); this.syncInputs(); }
       else if (e.key === 'Escape' && this.open) this.toggle(false);
