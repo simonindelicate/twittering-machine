@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Twittering Machine — clockwork bird model</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
@@ -14,8 +14,22 @@
     color: #8a8f96; white-space: pre; pointer-events: none;
     transition: opacity .6s; opacity: 1;
   }
+  #help, #touchhelp { position: fixed; left: 18px; bottom: 16px; margin: 0;
+    font: 12px/1.6 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    color: #8a8f96; white-space: pre; pointer-events: none; transition: opacity .6s; }
+  #touchhelp { font-size: 13px; line-height: 1.7; }
+  #touchhelp.hidden { opacity: 0; }
+  #touchhelp b { color: #d9dde2; font-weight: 600; }
   #help b { color: #d9dde2; font-weight: 600; }
   #help.hidden { opacity: 0; }
+  #touchhelp { display: none; }
+  body.touch #help { display: none; }
+  body.touch #touchhelp { display: block; left: 14px; bottom: calc(14px + env(safe-area-inset-bottom)); }
+  #helpbtn { display: none; position: fixed; left: 12px; bottom: calc(12px + env(safe-area-inset-bottom));
+    width: 30px; height: 30px; border-radius: 50%; border: 1px solid #3a3e44; background: #0008; color: #8a8f96;
+    font: 15px ui-monospace, Menlo, monospace; padding: 0; }
+  body.touch #helpbtn.show { display: block; }
+  html, body, canvas { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   #status { position: fixed; right: 18px; bottom: 16px; font: 12px ui-monospace, Menlo, Consolas, monospace; color: #5d6268; }
 </style>
 <script type="importmap">
@@ -32,7 +46,16 @@
 <b>J</b>      hop          <b>W</b>  walk on/off
 <b>I</b>      idle on/off  <b>A</b>  turntable on/off
 <b>R</b>      reset        <b>F</b>  fullscreen
-<b>H</b>      hide/show this · drag to orbit, scroll to zoom</pre>
+<b>H</b>      hide/show this · drag to orbit, scroll to zoom
+click a part of the bird to animate it</pre>
+<pre id="touchhelp" class="help"><b>tap</b> head → chirp   <b>tap</b> body → sing
+<b>tap</b> tail → wag     <b>tap</b> legs → hop
+<b>swipe ↑</b> sing      <b>swipe ↓</b> nod
+<b>swipe ←→</b> look around
+<b>hold</b> walk on/off
+<b>two fingers</b> turn and pinch to zoom
+<b>tap</b> anywhere to dismiss this</pre>
+<button id="helpbtn" aria-label="show controls">?</button>
 <div id="status"></div>
 
 <script type="module">
@@ -68,6 +91,8 @@ scene.add(ground);
 const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.05, 200);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
+// on touch screens one finger belongs to the bird (see gestures below); two fingers turn and zoom
+controls.touches = { ONE: null, TWO: THREE.TOUCH.DOLLY_ROTATE };
 controls.autoRotateSpeed = 1.2;
 let moved = false;
 controls.addEventListener('start', () => { moved = true; });
@@ -224,7 +249,67 @@ addEventListener('resize', () => {
 // a hook for scripted checks: window.bird.play('sing'), window.bird.step(seconds)
 const clock = new THREE.Clock();
 let time = 0, manual = false;
-window.bird = { play, J, step(s, n = 30) { manual = true; for (let i = 0; i < n; i++) { time += s / n; pose(s / n, time); } controls.update(); renderer.render(scene, camera); },
+// ---------- pointer gestures: tap a part, swipe, hold (one finger); clicks on parts work with a mouse too
+const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+const touchHelp = document.getElementById('touchhelp'), helpBtn = document.getElementById('helpbtn');
+if (isTouch) document.body.classList.add('touch');
+const hideTouchHelp = () => { touchHelp.classList.add('hidden'); helpBtn.classList.add('show'); };
+helpBtn.addEventListener('click', e => { e.stopPropagation(); touchHelp.classList.remove('hidden'); helpBtn.classList.remove('show'); });
+
+const PART_ACTION = { head: 'chirp', beak_upper: 'chirp', beak_lower: 'chirp', neck: 'nod', body: 'sing', tail: 'wag', leg_back: 'hop', leg_front: 'hop' };
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+function partAt(x, y) {
+  // a fingertip is not a pixel: try the touch point, then rings of rays around it, nearest first
+  const offsets = [[0, 0]];
+  for (const r of [10, 20, 30]) for (let k = 0; k < 8; k++) offsets.push([r * Math.cos(k * Math.PI / 4), r * Math.sin(k * Math.PI / 4)]);
+  for (const [ox, oy] of offsets) {
+    ndc.set((x + ox) / innerWidth * 2 - 1, -((y + oy) / innerHeight) * 2 + 1);
+    ray.setFromCamera(ndc, camera);
+    const hit = ray.intersectObject(bird, true)[0];
+    if (hit && PART_ACTION[hit.object.name]) return hit.object.name;
+  }
+  return null;
+}
+const pointers = new Map();
+let gesture = null;
+const canvas = renderer.domElement;
+canvas.addEventListener('pointerdown', e => {
+  pointers.set(e.pointerId, e);
+  if (pointers.size > 1) { if (gesture) clearTimeout(gesture.timer); gesture = null; return; }
+  gesture = { x: e.clientX, y: e.clientY, t: performance.now(), type: e.pointerType, done: false };
+  if (e.pointerType !== 'mouse') gesture.timer = setTimeout(() => {
+    if (!gesture) return;
+    gesture.done = true; walking = !walking; showStatus();
+    if (navigator.vibrate) navigator.vibrate(15);
+  }, 550);
+});
+canvas.addEventListener('pointermove', e => {
+  if (!gesture || !pointers.has(e.pointerId)) return;
+  if (Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) > 12) clearTimeout(gesture.timer);
+});
+const endPointer = e => {
+  pointers.delete(e.pointerId);
+  const g = gesture; if (!g || e.type === 'pointercancel') { gesture = null; return; }
+  gesture = null; clearTimeout(g.timer);
+  if (g.done) return;
+  const dx = e.clientX - g.x, dy = e.clientY - g.y, dist = Math.hypot(dx, dy), dt = performance.now() - g.t;
+ 
+  if (dist < 12 && dt < 500) {                                    // tap / click
+    if (isTouch && !touchHelp.classList.contains('hidden')) hideTouchHelp();
+    const part = partAt(e.clientX, e.clientY);
+    if (part) play(PART_ACTION[part]);
+    else if (g.type !== 'mouse') play('sing');
+  } else if (g.type !== 'mouse' && dist > 40 && dt < 1500) {      // swipe (one finger has no other job, so be lenient)
+    if (Math.abs(dy) > Math.abs(dx)) play(dy < 0 ? 'sing' : 'nod');
+    else play('look');
+  }
+};
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+if (isTouch) setTimeout(hideTouchHelp, 9000);
+
+window.bird = { play, J, partAt, get active() { return active.map(a => a.name); }, get walking() { return walking; }, step(s, n = 30) { manual = true; for (let i = 0; i < n; i++) { time += s / n; pose(s / n, time); } controls.update(); renderer.render(scene, camera); },
   set walking(v) { walking = v; showStatus(); }, set idle(v) { idle = v; showStatus(); } };
 renderer.setAnimationLoop(() => {
   if (manual) return;
