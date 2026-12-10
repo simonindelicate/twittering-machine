@@ -1547,7 +1547,7 @@ async function judgeGems() {
       return;
     }
     const system = `You are the composing mind of a mechanical songbird in a gallery, modelled on Paul Klee's Twittering Machine. The bird learns melodies from its visitors, but its memory slowly hardens; only phrases you judge to be GEMS are kept forever, exactly as first heard, and quoted in every composition.
-Your task now is to judge new candidate phrases. A gem is a melody memorable enough that a listener would carry it away and hum it later: a hook, a shapely line with a satisfying ending, something with character. Most phrases are not gems. Compare each candidate against the existing gems, which set the standard.
+Your task now is to judge new candidate phrases. A gem is a melody memorable enough that a listener would carry it away and hum it later: a hook, a shapely line with a satisfying ending, something with character. The existing gems are shown so you know what the bird already keeps; judge each candidate on its own merits, not by its resemblance to them.
 Judge from the notes alone. Accept only what you genuinely find memorable.${S.judgeBlind ? '' : ' Each candidate also carries a musicality score (0-1) from simple measures of tonality, cadence, contour, rhythm and repetition; treat it as a hint, not a verdict.'}
 Some phrases arrive already accepted ("accepted"): they have been made gems automatically. Do not judge them; give each a name and a one-sentence reason why it works, as you would for a gem you accepted.
 If you recognise a candidate as a known melody (a song, an aria, a theme, a jingle), say which in "known". ${S.allowKnownGems ? 'Known melodies may become gems: the bird has learned them from its visitors all the same.' : 'Known melodies must NOT become gems; only melodies that do not belong to an existing work count.'}
@@ -1628,7 +1628,7 @@ async function arrangeScore(top, gemMotifs) {
 async function llmArrange(top, prev, gemMotifs = []) {
   const flats = keyUsesFlats(A.key);
   const system = `You are the composing mind of a mechanical songbird in a gallery, modelled on Paul Klee's Twittering Machine. The bird learns short melodic phrases by listening to the people who visit it, and blends them into its own repertoire; its plasticity declines over the exhibition until its song crystallises.
-Each time you are called you revise ONE ongoing composition built only from phrases in the current repertoire and the bird's gems. Keep continuity with the previous version unless the material has changed enough to justify restructuring. Favour heavily reinforced phrases as principal material.
+Each time you are called you revise ONE ongoing composition built only from phrases in the current repertoire and the bird's gems. You are shown the outline of the previous version as memory, not as a template: develop it or depart from it as the music needs. Heavily reinforced phrases are the ones visitors returned to most.
 GEMS are phrases judged memorable and kept exactly as first heard. Every gem MUST appear at least once with transform "none" and transpose 0, so listeners can recognise it, before or after any development of it. A gem is used like any phrase, by giving its id as "motif". Phrases are given in ABC notation.
 Respond with JSON only, no other text, matching exactly:
 {"title":string,"tempo":integer 40-160,"sections":[{"name":string,"motif":integer (a repertoire id),"bars":integer 2-16,"transpose":integer -12..12,"transform":"none"|"inversion"|"retrograde"|"augmentation"|"diminution","harmony":[roman numerals relative to the key, e.g. "i","iv","VI","V"],"dynamics":"pp"|"p"|"mp"|"mf"|"f"|"ff","texture":"solo"|"duet"|"tutti"}],"thought":string,"rationale":string}
@@ -1679,7 +1679,7 @@ function fallbackArrange(top, gemMotifs = []) {
 async function composeScore(top, gemMotifs) {
   const prevScore = [...ST.comp.versions].reverse().find(v => v.kind === 'score');
   const sys = `You are the composing mind of a mechanical songbird in a gallery, modelled on Paul Klee's Twittering Machine. Visitors teach the bird melodies by singing, whistling or playing simple instruments into a microphone; it keeps them as phrases, and its most memorable ones as GEMS, kept exactly as first heard.
-Write the bird's composition yourself, as a complete score, built from what the visitors taught it. Each time you are called you revise ONE ongoing piece; keep continuity with your previous score unless the material has changed enough to justify rethinking it.
+Write the bird's composition yourself, as a complete score, built from what the visitors taught it. The piece grows over the exhibition, and you are told the title and outline of your last version so you know where it has been. Treat that as memory, not as a draft: develop it, transform it or leave it behind entirely, as the music and the new material demand.
 The material is given in ABC notation with ids: gems "g1", "g2"…, phrases "p12"… Develop it as a composer would: quote, answer, invert, reverse, fragment, sequence, augment, combine, reharmonise. You may write connecting material of your own, but the piece should be audibly made from what visitors gave. Every gem MUST appear at least once quoted exactly: the same pitches and the same rhythm (you may scale all its durations by one common factor).
 HOW THE MATERIAL IS WRITTEN: each phrase and gem is given as a raw record of what was heard, not as a score: L:1/32, no metre (M:none), no bar lines, durations in 32nd-note units, and a Q: giving the speed it was performed at. Do not copy that format. Choose a real metre and tempo for your piece, renotate the material within it (scaling durations as needed, keeping gems' rhythmic proportions exact), and make every bar add up exactly to the metre (a pickup first bar is fine).
 Write in plain ABC 2.1 with these rules: header lines X:1, T:, M: (e.g. 4/4, 3/4, 6/8), L:1/8, Q:1/4=<bpm> (one tempo for the whole piece), K: (e.g. Am, D, Bb, Edor); then two voices: "V:1 name=Bird" (the melody: single notes only, chord symbols in double quotes such as "Am" or "G7" placed before notes to give the harmony, dynamics as !pp! !p! !mp! !mf! !f! !ff!) and "V:2 name=Bass clef=bass" (single notes). Write each voice's music in full under its V: line; bar lines with |, end with |]. No repeat signs, no grace notes, no ornaments, no inline field changes; triplets as (3abc and ties with - are allowed. The piece should last between two and five minutes at your tempo.
@@ -1688,7 +1688,7 @@ Respond with JSON only: {"title":string,"abc":string (the complete ABC, newlines
     roomKey: keyName(A.key), plasticity: +plasticity().toFixed(3), exhibitionDay: +runDaysElapsed().toFixed(2), soundsNoticed: ST.heard,
     gems: gemMotifs.map(g => { const gem = ST.gems.find(x => GEM_BASE + x.id === g.id); return { id: 'g' + gem.id, name: gem.name, abc: toABC(g.toks, g.first, g.tempo, gem.name), whyGem: gem.reason, known: gem.known }; }),
     phrases: top.map(m => ({ id: 'p' + m.id, abc: toABC(m.toks, m.first, m.tempo, 'phrase ' + m.id), weight: +m.w.toFixed(2), timesHeard: m.hits, heardAs: m.label || null })),
-    previousScore: prevScore ? { title: prevScore.arr.title, abc: prevScore.abc.slice(0, 6000), derivation: prevScore.derivation } : null
+    previousScore: prevScore ? { title: prevScore.arr.title, outline: (prevScore.derivation || []).map(d => ({ bars: d.bars, source: d.source, treatment: d.treatment, note: d.note })) } : null
   };
   const userMsg = 'The bird\'s material (reply with the JSON object only):\n' + JSON.stringify(data, null, 1);
   let reply = parseJSON(await llmCall(sys, userMsg, { effort: S.scoreEffort, maxTokens: 24000 }));
@@ -1696,7 +1696,7 @@ Respond with JSON only: {"title":string,"abc":string (the complete ABC, newlines
   if (problems.length) {
     // one chance to correct it, told exactly what was wrong
     log('score needs revising: ' + problems.join('; '));
-    const fix = userMsg + '\n\nYOUR PREVIOUS ATTEMPT had these problems:\n- ' + problems.join('\n- ') + '\nHere it is:\n' + abc.slice(0, 8000) + '\n\nWrite a corrected, complete score (and derivation) that fixes them, keeping what was good.';
+    const fix = userMsg + '\n\nA score you just wrote from this material was rejected for these reasons:\n- ' + problems.join('\n- ') + '\nWrite a new, complete score (and derivation) that does not have these problems.';
     try {
       const r2 = parseJSON(await llmCall(sys, fix, { effort: S.scoreEffort, maxTokens: 24000 }));
       const abc2 = String(r2.abc || ''), p2 = parseABC(abc2), pr2 = scoreProblems(p2);
