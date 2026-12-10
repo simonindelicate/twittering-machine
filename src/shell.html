@@ -36,6 +36,7 @@ body.idle,body.idle *{cursor:none}
 #admin{position:fixed;top:10px;right:10px;z-index:9;width:44px;height:44px;border-radius:50%;border:1px solid rgba(255,255,255,.25);background:rgba(18,16,14,.55);color:#efe3cc;font-size:22px;line-height:1;cursor:pointer;opacity:.55}
 #admin:hover{opacity:1}
 @media (max-width:560px){#panel label{grid-template-columns:1fr;gap:2px}#panel{font-size:13px}#panel button{padding:8px 11px}}
+.gem{border-left-color:#e0a050;margin:8px 0}
 #log{max-height:240px;overflow-y:auto;background:#100e0c;border:1px solid #3a332b;padding:6px;white-space:pre-wrap}
 #log .err{color:#e48a6e}#log .good{color:#a6d18b}
 .hint{color:#8e826f;font-size:11px;margin:4px 0}
@@ -110,6 +111,19 @@ body.idle,body.idle *{cursor:none}
   <label>Autostart on load<input type="checkbox" data-k="autostart"></label>
   <label>MediaPipe version<input type="text" data-k="mpVersion"></label>
 
+  <h2>Gems</h2>
+  <div id="gems"></div>
+  <div class="row"><button id="bJudge">Judge candidates now</button></div>
+  <label>Keep gems<input type="checkbox" data-k="gemsOn"></label>
+  <label>Nominate from musicality<input type="number" step="0.05" data-k="gemNominate"></label>
+  <label>Must accept from musicality<input type="number" step="0.05" data-k="gemPush"></label>
+  <label>Most gems<input type="number" step="1" data-k="maxGems"></label>
+  <label>Judge every (min)<input type="number" step="1" data-k="gemEveryMin"></label>
+  <label>Judge model<input type="text" data-k="judgeModel" placeholder="same as composer"></label>
+  <label>Judge effort<select data-k="judgeEffort"><option>none</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
+  <label>Recognised tunes can be gems<input type="checkbox" data-k="allowKnownGems"></label>
+  <div class="hint">Phrases scoring at least the nomination level are kept, exactly as heard, as candidates (even when plasticity is too low to learn them). Every few minutes the judge model compares them with the existing gems and decides; anything at or above the "must accept" level is accepted unless the judge gives a specific reason. Gems never change, are never forgotten, and are quoted intact in every composition. Effort is OpenAI's reasoning effort (ignored by other providers).</div>
+
   <h2>Repertoire</h2>
   <div id="rep"></div>
   <div class="hint">click a phrase to hear the bird sing it</div>
@@ -123,6 +137,7 @@ body.idle,body.idle *{cursor:none}
   <label>OpenAI model<input type="text" data-k="openaiModel"></label>
   <label>Anthropic API key<input type="password" data-k="apiKey" autocomplete="off"></label>
   <label>Anthropic model<input type="text" data-k="model"></label>
+  <label>Composer effort<select data-k="composerEffort"><option>none</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
   <label>Arrange every (min)<input type="number" step="5" data-k="arrangeEveryMin"></label>
   <label>Auto-arrange<input type="checkbox" data-k="autoArrange"></label>
   <div class="hint">Canon / disposition — appended to the composer's system prompt</div>

@@ -4,14 +4,14 @@
 //   OPENAI_API_KEY  (when PROVIDER is openai)
 //   OPENAI_MODEL    default gpt-6-luna
 //   ANTHROPIC_API_KEY, ANTHROPIC_MODEL  (when PROVIDER is anthropic)
-// The page sends { system, user }; this returns { text }.
+// The page sends { system, user, effort? }; this returns { text }. effort is OpenAI's reasoning effort.
 
 export default async (req) => {
   if (req.method !== 'POST') return new Response('POST only', { status: 405 });
   const body = await req.text();
   if (body.length > 80000) return new Response('request too large', { status: 413 });
-  let system, user;
-  try { ({ system, user } = JSON.parse(body)); } catch { return new Response('bad JSON', { status: 400 }); }
+  let system, user, effort;
+  try { ({ system, user, effort } = JSON.parse(body)); } catch { return new Response('bad JSON', { status: 400 }); }
   // only arrangement requests for the bird, nothing else, can be sent through this key
   if (typeof system !== 'string' || typeof user !== 'string' || !system.startsWith('You are the composing mind of a mechanical songbird'))
     return new Response('not a composer request', { status: 400 });
@@ -32,7 +32,8 @@ export default async (req) => {
       const r = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: 'Bearer ' + process.env.OPENAI_API_KEY },
-        body: JSON.stringify({ model: process.env.OPENAI_MODEL || 'gpt-6-luna', max_completion_tokens: 8000, response_format: { type: 'json_object' },
+        body: JSON.stringify({ model: process.env.OPENAI_MODEL || 'gpt-6-luna', max_completion_tokens: 16000, response_format: { type: 'json_object' },
+          ...(['none', 'low', 'medium', 'high', 'xhigh', 'max'].includes(effort) ? { reasoning_effort: effort } : {}),
           messages: [{ role: 'system', content: system }, { role: 'user', content: user }] })
       });
       if (!r.ok) return new Response('openai ' + r.status + ': ' + (await r.text()).slice(0, 400), { status: 502 });

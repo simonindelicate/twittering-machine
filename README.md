@@ -89,13 +89,26 @@ unsingably fast notes score low. Weights decay slowly and unreinforced phrases a
 Non-melodic sounds that catch its attention are kept as short recordings (speech only ever replayed
 chopped up beyond intelligibility).
 
+**Gems.** Slow plasticity is right for ordinary learning but wrong for the rare phrase that is truly
+memorable, so those are handled separately. Any phrase whose musicality score reaches the nomination
+level (0.6) is kept, exactly as heard, as a candidate — even if the bird is too set in its ways to learn
+it. Every few minutes a judge model is shown the candidates beside the existing gems, in ABC notation,
+with each one's musicality breakdown, and asked whether a listener would carry it away and hum it later.
+It must accept anything scoring 0.75 or more unless it gives a specific musical reason not to; otherwise
+it accepts only what it finds memorable, names each gem, explains its choice, notes any melody it
+recognises, and can demote an older gem when the collection (12 by default) is full. A gem never
+changes and is never forgotten: the bird sings it when it is minted, and every composition quotes each
+gem intact at least once (the arranger adds it if the model leaves it out). The judge can use a
+different model, and a higher reasoning effort, from the composer.
+
 **Singing.** Under a constant drone whose harmony follows the pitches the room has produced, the bird
 sings learned phrases, recombinations of them (accepted only when they resolve), and chopped or
 filtered replays of the sounds it has kept — one thing at a time, and only when the room has been quiet
 for a few seconds. If someone starts making music while it sings, it stops.
 
-**Composing.** Every hour (or on *Arrange now*), the strongest twelve phrases, the room's key, the
-state of the run and the previous version are sent to a language model (OpenAI or Anthropic), which
+**Composing.** Every hour, if something new has been learned since the last arrangement (or at once on
+*Arrange now*), the gems, the strongest twelve phrases in ABC notation, the room's key, the state of the
+run and the previous version are sent to a language model (OpenAI or Anthropic), which
 returns an arrangement: sections built on particular phrases, with transformations, harmony, dynamics
 and texture, plus a short thought in the bird's voice that fades in over the painting. Without a key,
 a rule-based arranger is used. Each version can be auditioned and exported as MIDI, MusicXML, a guide

@@ -36,6 +36,7 @@ body.idle,body.idle *{cursor:none}
 #admin{position:fixed;top:10px;right:10px;z-index:9;width:44px;height:44px;border-radius:50%;border:1px solid rgba(255,255,255,.25);background:rgba(18,16,14,.55);color:#efe3cc;font-size:22px;line-height:1;cursor:pointer;opacity:.55}
 #admin:hover{opacity:1}
 @media (max-width:560px){#panel label{grid-template-columns:1fr;gap:2px}#panel{font-size:13px}#panel button{padding:8px 11px}}
+.gem{border-left-color:#e0a050;margin:8px 0}
 #log{max-height:240px;overflow-y:auto;background:#100e0c;border:1px solid #3a332b;padding:6px;white-space:pre-wrap}
 #log .err{color:#e48a6e}#log .good{color:#a6d18b}
 .hint{color:#8e826f;font-size:11px;margin:4px 0}
@@ -110,6 +111,19 @@ body.idle,body.idle *{cursor:none}
   <label>Autostart on load<input type="checkbox" data-k="autostart"></label>
   <label>MediaPipe version<input type="text" data-k="mpVersion"></label>
 
+  <h2>Gems</h2>
+  <div id="gems"></div>
+  <div class="row"><button id="bJudge">Judge candidates now</button></div>
+  <label>Keep gems<input type="checkbox" data-k="gemsOn"></label>
+  <label>Nominate from musicality<input type="number" step="0.05" data-k="gemNominate"></label>
+  <label>Must accept from musicality<input type="number" step="0.05" data-k="gemPush"></label>
+  <label>Most gems<input type="number" step="1" data-k="maxGems"></label>
+  <label>Judge every (min)<input type="number" step="1" data-k="gemEveryMin"></label>
+  <label>Judge model<input type="text" data-k="judgeModel" placeholder="same as composer"></label>
+  <label>Judge effort<select data-k="judgeEffort"><option>none</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
+  <label>Recognised tunes can be gems<input type="checkbox" data-k="allowKnownGems"></label>
+  <div class="hint">Phrases scoring at least the nomination level are kept, exactly as heard, as candidates (even when plasticity is too low to learn them). Every few minutes the judge model compares them with the existing gems and decides; anything at or above the "must accept" level is accepted unless the judge gives a specific reason. Gems never change, are never forgotten, and are quoted intact in every composition. Effort is OpenAI's reasoning effort (ignored by other providers).</div>
+
   <h2>Repertoire</h2>
   <div id="rep"></div>
   <div class="hint">click a phrase to hear the bird sing it</div>
@@ -123,6 +137,7 @@ body.idle,body.idle *{cursor:none}
   <label>OpenAI model<input type="text" data-k="openaiModel"></label>
   <label>Anthropic API key<input type="password" data-k="apiKey" autocomplete="off"></label>
   <label>Anthropic model<input type="text" data-k="model"></label>
+  <label>Composer effort<select data-k="composerEffort"><option>none</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
   <label>Arrange every (min)<input type="number" step="5" data-k="arrangeEveryMin"></label>
   <label>Auto-arrange<input type="checkbox" data-k="autoArrange"></label>
   <div class="hint">Canon / disposition — appended to the composer's system prompt</div>
@@ -177,7 +192,7 @@ const DEFAULTS = {
   threshold: 2.0, hysteresis: 0.55, habituationSec: 12, minLevelDb: -58,
   speechMode: 'granulate', keepMelodicAudio: true, maxSamples: 200,
   runDays: 14, plasticityStart: 1.0, plasticityFloor: 0.05, plasticityOverride: -1,
-  pitchConfidence: 0.72, showDiag: false, waitAfterMusic: 2.5, composerServer: 'off', serverUrl: '/api/compose', musicalityBoost: 1, melodySimplicity: 10, outOfKeyCost: 0.35, minNoteSec: 0.09, phraseEndSec: 1.0, splitRestSec: 1.5, echoFirst: true, replyDelay: 0.5, interruptible: true, predominantPitch: true,
+  pitchConfidence: 0.72, showDiag: false, waitAfterMusic: 2.5, gemsOn: true, gemNominate: 0.6, gemPush: 0.75, maxGems: 12, gemEveryMin: 3, judgeModel: '', judgeEffort: 'high', composerEffort: 'low', allowKnownGems: true, composerServer: 'off', serverUrl: '/api/compose', musicalityBoost: 1, melodySimplicity: 10, outOfKeyCost: 0.35, minNoteSec: 0.09, phraseEndSec: 1.0, splitRestSec: 1.5, echoFirst: true, replyDelay: 0.5, interruptible: true, predominantPitch: true,
   mergeDist: 0.25, decayPerHour: 0.97, settingsVersion: 2,
   masterVol: 0.8, bedVol: 0.22, voiceVol: 0.6, samplesVol: 0.45, density: 0.5,
   exportDrone: true, exportSamples: true, presenceMode: 'off', camera: false, glitch: 0.6, showThoughts: true, autostart: false
@@ -189,7 +204,7 @@ function saveSettings() { localStorage.setItem('twm.settings', JSON.stringify(S)
 
 function freshState() {
   return { runStart: Date.now(), motifs: [], hist: new Array(12).fill(0), comp: { versions: [] },
-           nextId: 1, lastArrange: 0, sampleMeta: {}, heard: 0, rev: 0 };
+           nextId: 1, lastArrange: 0, gems: [], gemCands: [], gemLog: [], nextGem: 1, lastJudge: 0, learnRev: 0, arrangedRev: -1, sampleMeta: {}, heard: 0, rev: 0 };
 }
 let ST = (() => { const s = safeJSON(localStorage.getItem('twm.state')); return s && s.motifs ? Object.assign(freshState(), s) : freshState(); })();
 const okTok = t => t && Number.isFinite(t.iv) && Number.isFinite(t.du) && t.du > 0;
@@ -1018,6 +1033,7 @@ function learnMotif(notes, label, echoed) {
   const iois = notes.map((n, i) => i < notes.length - 1 ? notes[i + 1].t - n.t : n.dur);
   const base = median(iois.length > 1 ? iois.slice(0, -1) : iois) || 0.2;
   const toks = notes.slice(0, 24).map((n, i) => ({ iv: i ? clamp(r[i] - r[i - 1], -24, 24) : 0, du: qdur(iois[i] / base) }));
+  nominateGem(toks, r[0], base, mus, label);
   const p = plasticity(); const now = Date.now();
   let best = null, bd = 1e9;
   for (const o of ST.motifs) { const d = align(o.toks, toks).d; if (d < bd) { bd = d; best = o; } }
@@ -1036,7 +1052,7 @@ function learnMotif(notes, label, echoed) {
     log(`heard a phrase, but plasticity is ${p.toFixed(2)} — not kept`);
     return null;
   }
-  O.markovDirty = true; V.learn(); saveState();
+  ST.learnRev++; O.markovDirty = true; V.learn(); saveState();
   if (!echoed && Math.random() < 0.75) O.pendingAnswer = result;
   return result;
 }
@@ -1426,32 +1442,146 @@ function makeIR(c, sec) {
    ============================================================ */
 const DYN = { pp: 40, p: 55, mp: 68, mf: 80, f: 95, ff: 110 };
 const noteName = (m, flats) => (flats ? FLATS : SHARPS)[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
-function motifSnapshot(m) { return { id: m.id, toks: m.toks.map(t => ({ ...t })), first: m.first }; }
+function motifSnapshot(m) { return { id: m.id, toks: m.toks.map(t => ({ ...t })), first: m.first, tempo: m.tempo, gem: !!m.gem }; }
+// every gem must be heard intact at least once: add a plain statement of any gem the arrangement left out
+function ensureGems(arr, gemMotifs) {
+  for (const g of gemMotifs) if (!arr.sections.some(s => s.motif === g.id && s.transform === 'none')) {
+    const gem = ST.gems.find(x => GEM_BASE + x.id === g.id);
+    arr.sections.splice(Math.min(arr.sections.length, 1 + Math.floor(Math.random() * arr.sections.length)), 0, { name: 'Gem: ' + (gem ? gem.name : g.id), motif: g.id, bars: 4, transpose: 0, transform: 'none', harmony: [A.key.minor ? 'i' : 'I'], dynamics: 'mp', texture: 'duet' });
+  }
+}
+// ABC notation for a phrase: language models read melody far better as ABC than as loose note lists.
+// L:1/32 makes every learned duration an integer (a relative duration of 1 is an eighth note).
+function toABC(toks, first, tempo, title) {
+  const flats = keyUsesFlats(A.key);
+  const abcPitch = m => {
+    const pc = ((m % 12) + 12) % 12, oct = Math.floor(m / 12) - 1;
+    const nm = (flats ? ['C', '_D', 'D', '_E', 'E', 'F', '_G', 'G', '_A', 'A', '_B', 'B'] : ['C', '^C', 'D', '^D', 'E', 'F', '^F', 'G', '^G', 'A', '^A', 'B'])[pc];
+    const acc = nm.length > 1 ? nm[0] : '=', letter = nm[nm.length - 1];
+    let out = oct >= 5 ? letter.toLowerCase() : letter;
+    if (oct > 5) out += "'".repeat(oct - 5); if (oct < 4) out += ','.repeat(4 - oct);
+    return acc + out;
+  };
+  let p = first;
+  const body = toks.map(t => abcPitch(p += t.iv) + Math.max(1, Math.round(t.du * 4))).join(' ');
+  const bpm = Math.round(60 / Math.max(0.05, 2 * (tempo || 0.25)));
+  return `X:1\nT:${title}\nM:none\nL:1/32\nQ:1/4=${bpm}\nK:C\n${body} |]`;
+}
+const effortOk = e => ['none', 'low', 'medium', 'high', 'xhigh', 'max'].includes(e) ? e : undefined;
+// one call to whichever language model is configured; returns the reply text
+async function llmCall(system, user, { model, effort, maxTokens = 8000 } = {}) {
+  if (useServer()) {
+    const res = await fetch(S.serverUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ system, user, effort: effortOk(effort) }) });
+    if (!res.ok) throw new Error('server composer ' + res.status + ' ' + (await res.text()).slice(0, 300));
+    return (await res.json()).text || '';
+  }
+  if (S.provider === 'openai') {
+    const body = { model: model || S.openaiModel, max_completion_tokens: maxTokens, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] };
+    if (effortOk(effort)) body.reasoning_effort = effort;
+    const res = await fetch('https://api.openai.com/v1/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + llmKey() }, body: JSON.stringify(body) });
+    if (!res.ok) throw new Error(res.status + ' ' + (await res.text()).slice(0, 300));
+    const j = await res.json(); const txt = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
+    if (!txt) throw new Error('empty reply (finish_reason: ' + (j.choices && j.choices[0] && j.choices[0].finish_reason) + ')');
+    return txt;
+  }
+  const res = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': llmKey(), 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+    body: JSON.stringify({ model: model || S.model, max_tokens: Math.min(maxTokens, 4000), system, messages: [{ role: 'user', content: user }] })
+  });
+  if (!res.ok) throw new Error(res.status + ' ' + (await res.text()).slice(0, 300));
+  const j = await res.json(); return (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
+}
+const parseJSON = txt => JSON.parse(txt.slice(txt.indexOf('{'), txt.lastIndexOf('}') + 1));
+const callHint = e => e instanceof TypeError ? ' (the browser hides the real reason: OpenAI and Anthropic send error replies without CORS headers, so a rejected key or unknown model shows up as a network/CORS error — check the browser network tab for the status code)' : '';
+
+/* ---------------- gems: phrases memorable enough to keep forever, judged by a model ---------------- */
+let judgingNow = false;
+const GEM_BASE = 10000; // gems appear to the composer as motif ids GEM_BASE + gem id
+const gemAsMotif = g => ({ id: GEM_BASE + g.id, toks: g.toks, first: g.first, tempo: g.tempo, gem: true });
+function nominateGem(toks, first, tempo, mus, label) {
+  if (!S.gemsOn || mus.score < S.gemNominate || toks.length < 4) return;
+  const snap = { toks: toks.map(t => ({ ...t })), first, tempo, mus: mus.score, parts: mus.parts, label, t: Date.now() };
+  // already a gem? then it is simply heard again
+  for (const g of ST.gems) if (align(g.toks, snap.toks).d < 0.12) { g.heard = (g.heard || 1) + 1; g.last = Date.now(); saveState(); return; }
+  for (const c of ST.gemCands) if (align(c.toks, snap.toks).d < 0.12) { c.heard = (c.heard || 1) + 1; if (snap.mus > c.mus) Object.assign(c, snap, { heard: c.heard }); return; }
+  snap.heard = 1; ST.gemCands.push(snap);
+  ST.gemCands.sort((a, b) => b.mus - a.mus); ST.gemCands.length = Math.min(ST.gemCands.length, 8);
+  log(`candidate gem noted (musicality ${mus.score.toFixed(2)}) — waiting for the judge`);
+  saveState();
+}
+function mintGem(c, d, source) {
+  const g = { id: ST.nextGem++, toks: c.toks, first: c.first, tempo: c.tempo, mus: c.mus, heard: c.heard || 1, born: c.t, minted: Date.now(), last: c.t,
+    name: String(d.name || 'untitled gem').slice(0, 60), reason: String(d.reason || '').slice(0, 400), known: d.known ? String(d.known).slice(0, 120) : null, source };
+  ST.gems.push(g); ST.learnRev++;
+  log(`GEM minted: “${g.name}”${g.known ? ' (recognised: ' + g.known + ')' : ''} — ${g.reason}`, 'good');
+  V.learn(); V.globeGlow = 1; V.learnBoost = 1.5;
+  O.pendingAnswer = { ...gemAsMotif(g), sung: 0 }; // the bird sings its new gem
+  return g;
+}
+async function judgeGems() {
+  if (!ST.gemCands.length || judgingNow) return;
+  judgingNow = true; ST.lastJudge = Date.now();
+  const cands = ST.gemCands.splice(0, ST.gemCands.length); saveState();
+  try {
+    if (!(useServer() || llmKey())) {
+      // no model available: only the clearly exceptional are kept, unnamed
+      for (const c of cands) if (c.mus >= S.gemPush && ST.gems.length < S.maxGems) mintGem(c, { name: 'unjudged gem', reason: `musicality ${c.mus.toFixed(2)} (no judge model configured)` }, 'rule');
+      return;
+    }
+    const system = `You are the composing mind of a mechanical songbird in a gallery, modelled on Paul Klee's Twittering Machine. The bird learns melodies from its visitors, but its memory slowly hardens; only phrases you judge to be GEMS are kept forever, exactly as first heard, and quoted in every composition.
+Your task now is to judge new candidate phrases. A gem is a melody memorable enough that a listener would carry it away and hum it later: a hook, a shapely line with a satisfying ending, something with character. Most phrases are not gems. Compare each candidate against the existing gems, which set the standard.
+Each candidate carries a musicality score (0-1) from simple measures of tonality, cadence, contour, rhythm and repetition. Any candidate with musicality >= ${S.gemPush} MUST be accepted unless you give a specific musical reason it is not memorable. Below that, accept only what you genuinely find memorable.
+If you recognise a candidate as a known melody (a song, an aria, a theme, a jingle), say which in "known". ${S.allowKnownGems ? 'Known melodies may become gems: the bird has learned them from its visitors all the same.' : 'Known melodies must NOT become gems; only melodies that do not belong to an existing work count.'}
+The collection holds at most ${S.maxGems} gems. If it is full and a candidate is better than an existing gem, you may list existing gem ids in "demote" to make room.
+Respond with JSON only: {"decisions":[{"candidate":string,"verdict":"gem"|"not","name":string (a short evocative title for a gem),"reason":string (one sentence of musical reasoning),"known":string|null}],"demote":[integer],"thought":string (if any gem was accepted, one sentence in the bird's own voice about it, shown to visitors; else "")}` + (S.canon.trim() ? "\n\nThe bird's canon and disposition:\n" + S.canon.trim() : '');
+    const data = {
+      gems: ST.gems.map(g => ({ id: g.id, name: g.name, abc: toABC(g.toks, g.first, g.tempo, g.name), musicality: +g.mus.toFixed(2), timesHeard: g.heard || 1 })),
+      candidates: cands.map((c, i) => ({ candidate: 'c' + (i + 1), abc: toABC(c.toks, c.first, c.tempo, 'candidate ' + (i + 1)), musicality: +c.mus.toFixed(2),
+        breakdown: Object.fromEntries(Object.entries(c.parts || {}).map(([k, v]) => [k, +v.toFixed(2)])), timesHeard: c.heard || 1, heardAs: c.label || null, heardAt: new Date(c.t).toISOString() })),
+      roomKey: keyName(A.key), plasticity: +plasticity().toFixed(3)
+    };
+    const reply = parseJSON(await llmCall(system, 'Candidates and current gems (reply with the JSON object only):\n' + JSON.stringify(data, null, 1), { model: S.judgeModel.trim() || undefined, effort: S.judgeEffort, maxTokens: 16000 }));
+    for (const id of (reply.demote || [])) { const i = ST.gems.findIndex(g => g.id === +id); if (i >= 0) { log(`gem demoted: “${ST.gems[i].name}”`); ST.gemLog.push({ t: Date.now(), name: ST.gems[i].name, verdict: 'demoted' }); ST.gems.splice(i, 1); } }
+    let minted = 0;
+    (reply.decisions || []).forEach(d => {
+      const i = parseInt(String(d.candidate).replace(/\D/g, ''), 10) - 1; const c = cands[i]; if (!c) return;
+      if (d.verdict === 'gem' && (S.allowKnownGems || !d.known) && ST.gems.length < S.maxGems) { mintGem(c, d, S.provider === 'openai' && !useServer() ? (S.judgeModel.trim() || S.openaiModel) : 'judge'); minted++; }
+      else { log(`not a gem (musicality ${c.mus.toFixed(2)}): ${String(d.reason || '').slice(0, 200)}${d.known ? ' — recognised as ' + d.known : ''}`); }
+      ST.gemLog.push({ t: Date.now(), verdict: d.verdict, name: d.name || null, reason: d.reason || '', known: d.known || null, mus: c.mus });
+    });
+    if (ST.gemLog.length > 200) ST.gemLog.splice(0, ST.gemLog.length - 200);
+    if (minted && reply.thought) V.think(String(reply.thought).slice(0, 300));
+  } catch (e) {
+    ST.gemCands.push(...cands); ST.gemCands.length = Math.min(ST.gemCands.length, 8); // try again next time
+    log('gem judgement failed: ' + e.message + callHint(e), 'err');
+  } finally { judgingNow = false; saveState(); P.gemsDirty = true; }
+}
+
 async function arrange() {
   if (ST.motifs.length < 1) { log('nothing learned yet — no composition to arrange', 'err'); return; }
   ST.lastArrange = Date.now(); saveState();
   const top = [...ST.motifs].sort((a, b) => b.w - a.w).slice(0, 12);
+  const gemMotifs = ST.gems.map(gemAsMotif);
+  ST.arrangedRev = ST.learnRev;
   const prev = ST.comp.versions[ST.comp.versions.length - 1];
   let arr = null, source = 'rule-based';
   if (useServer() || llmKey()) {
-    try { setStatus('api', 'arranging…'); arr = await llmArrange(top, prev); source = useServer() ? 'server composer' : llmModel(); setStatus('api', keyStatus() + ' · last call ok'); }
-    catch (e) {
-      setStatus('api', 'error');
-      const hint = e instanceof TypeError ? ' (the browser hides the real reason: OpenAI and Anthropic send error replies without CORS headers, so a rejected key or unknown model shows up as a network/CORS error — check the browser network tab for the status code)' : '';
-      log('arrangement call failed: ' + e.message + hint + ' — using rule-based arranger', 'err');
-    }
+    try { setStatus('api', 'arranging…'); arr = await llmArrange(top, prev, gemMotifs); source = useServer() ? 'server composer' : llmModel(); setStatus('api', keyStatus() + ' · last call ok'); }
+    catch (e) { setStatus('api', 'error'); log('arrangement call failed: ' + e.message + callHint(e) + ' — using rule-based arranger', 'err'); }
   }
-  if (!arr) arr = fallbackArrange(top);
-  const ver = { t: Date.now(), arr, key: { ...A.key }, motifs: top.map(motifSnapshot), source, plasticity: plasticity() };
+  if (!arr) arr = fallbackArrange(top, gemMotifs);
+  ensureGems(arr, gemMotifs);
+  const ver = { t: Date.now(), arr, key: { ...A.key }, motifs: [...top, ...gemMotifs].map(motifSnapshot), source, plasticity: plasticity() };
   ST.comp.versions.push(ver); if (ST.comp.versions.length > 200) ST.comp.versions.shift();
   saveState(); P.compDirty = true; P.selVer = ST.comp.versions.length - 1;
   log(`composition revised: “${arr.title}” (${arr.sections.length} sections, ${source})`, 'good');
   if (arr.thought) V.think(arr.thought);
 }
-async function llmArrange(top, prev) {
+async function llmArrange(top, prev, gemMotifs = []) {
   const flats = keyUsesFlats(A.key);
   const system = `You are the composing mind of a mechanical songbird in a gallery, modelled on Paul Klee's Twittering Machine. The bird learns short melodic phrases by listening to the people who visit it, and blends them into its own repertoire; its plasticity declines over the exhibition until its song crystallises.
-Each time you are called you revise ONE ongoing composition built only from phrases in the current repertoire. Keep continuity with the previous version unless the repertoire has changed enough to justify restructuring. Favour heavily reinforced phrases as principal material.
+Each time you are called you revise ONE ongoing composition built only from phrases in the current repertoire and the bird's gems. Keep continuity with the previous version unless the material has changed enough to justify restructuring. Favour heavily reinforced phrases as principal material.
+GEMS are phrases judged memorable and kept exactly as first heard. Every gem MUST appear at least once with transform "none" and transpose 0, so listeners can recognise it, before or after any development of it. A gem is used like any phrase, by giving its id as "motif". Phrases are given in ABC notation.
 Respond with JSON only, no other text, matching exactly:
 {"title":string,"tempo":integer 40-160,"sections":[{"name":string,"motif":integer (a repertoire id),"bars":integer 2-16,"transpose":integer -12..12,"transform":"none"|"inversion"|"retrograde"|"augmentation"|"diminution","harmony":[roman numerals relative to the key, e.g. "i","iv","VI","V"],"dynamics":"pp"|"p"|"mp"|"mf"|"f"|"ff","texture":"solo"|"duet"|"tutti"}],"thought":string,"rationale":string}
 "thought" is one or two sentences in the bird's own voice, shown to visitors on the painting. "rationale" is brief compositional reasoning for the artist. Aim for 5-12 sections and 3-8 minutes in total.` + (S.canon.trim() ? '\n\nThe bird\'s canon and disposition:\n' + S.canon.trim() : '');
@@ -1459,38 +1589,13 @@ Respond with JSON only, no other text, matching exactly:
     key: keyName(A.key), plasticity: +plasticity().toFixed(3), exhibitionDay: +runDaysElapsed().toFixed(2),
     soundsNoticed: ST.heard, samplesKept: SAMPLES.length,
     sampleLabels: SAMPLES.reduce((o, s) => { const k = s.label || 'unlabelled'; o[k] = (o[k] || 0) + 1; return o; }, {}),
-    repertoire: top.map(m => { let p = m.first; return { id: m.id, notes: m.toks.map(t => noteName(p += t.iv, flats)).join(' '), rhythm: m.toks.map(t => t.du), weight: +m.w.toFixed(2), musicality: m.mus != null ? +m.mus.toFixed(2) : null, timesHeard: m.hits, timesSung: m.sung || 0, firstHeard: new Date(m.born).toISOString(), lastHeard: new Date(m.last).toISOString(), heardAs: m.label || null }; }),
+    gems: gemMotifs.map(g => { const gem = ST.gems.find(x => GEM_BASE + x.id === g.id); return { id: g.id, name: gem.name, abc: toABC(g.toks, g.first, g.tempo, gem.name), whyGem: gem.reason, known: gem.known }; }),
+    repertoire: top.map(m => { let p = m.first; return { id: m.id, abc: toABC(m.toks, m.first, m.tempo, 'phrase ' + m.id), notes: m.toks.map(t => noteName(p += t.iv, flats)).join(' '), weight: +m.w.toFixed(2), musicality: m.mus != null ? +m.mus.toFixed(2) : null, timesHeard: m.hits, timesSung: m.sung || 0, firstHeard: new Date(m.born).toISOString(), lastHeard: new Date(m.last).toISOString(), heardAs: m.label || null }; }),
     previous: prev ? { title: prev.arr.title, tempo: prev.arr.tempo, sections: prev.arr.sections } : null
   };
   const user = 'Current state of the bird (reply with the JSON object only):\n' + JSON.stringify(data, null, 1);
-  let txt;
-  if (useServer()) {
-    const res = await fetch(S.serverUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ system, user }) });
-    if (!res.ok) throw new Error('server composer ' + res.status + ' ' + (await res.text()).slice(0, 300));
-    txt = (await res.json()).text || '';
-  } else if (S.provider === 'openai') {
-    const res = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + llmKey() },
-      body: JSON.stringify({ model: S.openaiModel, max_completion_tokens: 8000, response_format: { type: 'json_object' },
-        messages: [{ role: 'system', content: system }, { role: 'user', content: user }] })
-    });
-    if (!res.ok) throw new Error(res.status + ' ' + (await res.text()).slice(0, 300));
-    const j = await res.json();
-    txt = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
-    if (!txt) throw new Error('empty reply (finish_reason: ' + (j.choices && j.choices[0] && j.choices[0].finish_reason) + ')');
-  } else {
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': llmKey(), 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
-      body: JSON.stringify({ model: S.model, max_tokens: 3000, system, messages: [{ role: 'user', content: user }] })
-    });
-    if (!res.ok) throw new Error(res.status + ' ' + (await res.text()).slice(0, 300));
-    const j = await res.json();
-    txt = (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
-  }
-  const parsed = JSON.parse(txt.slice(txt.indexOf('{'), txt.lastIndexOf('}') + 1));
-  return sanitiseArr(parsed, top);
+  const parsed = parseJSON(await llmCall(system, user, { effort: S.composerEffort }));
+  return sanitiseArr(parsed, [...top, ...gemMotifs]);
 }
 function sanitiseArr(a, top) {
   const ids = new Set(top.map(m => m.id));
@@ -1504,7 +1609,7 @@ function sanitiseArr(a, top) {
   if (!sections.length) throw new Error('arrangement had no usable sections');
   return { title: String(a.title || 'Untitled song').slice(0, 80), tempo: clamp(Math.round(+a.tempo || 72), 40, 160), sections, thought: String(a.thought || '').slice(0, 300), rationale: String(a.rationale || '').slice(0, 1500) };
 }
-function fallbackArrange(top) {
+function fallbackArrange(top, gemMotifs = []) {
   const [a, b, c] = [top[0], top[1] || top[0], top[2] || top[1] || top[0]]; const mi = A.key.minor;
   const H = mi ? { a: ['i', 'iv', 'i', 'V'], b: ['VI', 'III', 'VII', 'i'], c: ['iv', 'VI', 'V', 'V'] } : { a: ['I', 'IV', 'I', 'V'], b: ['vi', 'IV', 'ii', 'V'], c: ['IV', 'I', 'V', 'V'] };
   const day = Math.floor(runDaysElapsed()) + 1;
@@ -1517,6 +1622,7 @@ function fallbackArrange(top) {
       { name: 'Mirror', motif: a.id, bars: 8, transpose: 0, transform: 'inversion', harmony: H.c, dynamics: 'mf', texture: 'tutti' },
       { name: 'Borrowed song', motif: c.id, bars: 8, transpose: 5, transform: 'retrograde', harmony: H.b, dynamics: 'f', texture: 'tutti' },
       { name: 'Return', motif: a.id, bars: 8, transpose: 0, transform: 'none', harmony: H.a, dynamics: 'mp', texture: 'duet' },
+      ...gemMotifs.map(g => ({ name: 'Gem: ' + (ST.gems.find(x => GEM_BASE + x.id === g.id) || {}).name, motif: g.id, bars: 4, transpose: 0, transform: 'none', harmony: H.a, dynamics: 'mf', texture: 'duet' })),
       { name: 'Crystallised', motif: a.id, bars: 4, transpose: 0, transform: 'augmentation', harmony: [mi ? 'i' : 'I'], dynamics: 'pp', texture: 'solo' }
     ]
   };
@@ -1727,6 +1833,7 @@ const P = {
     $('#bClose').onclick = () => this.toggle(false);
     $('#bFull').onclick = toggleFull;
     $('#bArrange').onclick = () => arrange();
+    $('#bJudge').onclick = () => { if (!ST.gemCands.length) return log('no candidate gems waiting'); judgeGems(); };
     $('#bAudition').onclick = async () => {
       if (O.audition) { O.stopAudition(); $('#bAudition').textContent = 'Audition'; return; }
       const v = this.version(); if (!v || !A.ctx) return log('nothing to audition yet (wake the machine and arrange first)', 'err');
@@ -1744,7 +1851,7 @@ const P = {
     };
     $('#bWavMel').onclick = async () => { const v = this.version(); if (!v) return; const r = renderComp(v); download(wavBlob(await renderGuide(r, true)), slug(r.title) + '-melody.wav'); };
     $('#verSel').onchange = e => { this.selVer = +e.target.value; this.compDirty = true; };
-    $('#bExport').onclick = () => download(new Blob([JSON.stringify({ exported: new Date().toISOString(), state: ST, samples: SAMPLES.map(s => ({ id: s.id, t: s.t, label: s.label, speech: s.speech, melodic: s.melodic, dur: s.dur, ...smeta(s.id) })) }, null, 1)], { type: 'application/json' }), 'twittering-machine-state.json');
+    $('#bExport').onclick = () => download(new Blob([JSON.stringify({ exported: new Date().toISOString(), settings: Object.fromEntries(Object.entries(S).filter(([k]) => !/key/i.test(k))), state: ST, samples: SAMPLES.map(s => ({ id: s.id, t: s.t, label: s.label, speech: s.speech, melodic: s.melodic, dur: s.dur, ...smeta(s.id) })) }, null, 1)], { type: 'application/json' }), 'twittering-machine-state.json');
     $('#bImport').onclick = () => $('#fImport').click();
     $('#fImport').onchange = async e => {
       const f = e.target.files[0]; if (!f) return;
@@ -1796,7 +1903,8 @@ const P = {
     ].map(([a, b]) => `<b>${a}</b><span>${b}</span>`).join('');
     $('#heard').textContent = A.yamTop.length ? 'hearing: ' + A.yamTop.map(c => `${c.categoryName} ${(c.score * 100).toFixed(0)}%`).join(' · ') : '';
     this.drawMeters();
-    if (this.repRev !== ST.rev) { this.repRev = ST.rev; this.renderRep(); this.compDirty = true; }
+    if (this.repRev !== ST.rev) { this.repRev = ST.rev; this.renderRep(); this.renderGems(); this.compDirty = true; }
+    if (this.gemsDirty) { this.gemsDirty = false; this.renderGems(); }
     if (this.compDirty) { this.compDirty = false; this.renderComp(); }
     if (this.logDirty) { this.logDirty = false; $('#log').innerHTML = LOG.map(l => `<div class="${l.cls}">${l.t}  ${l.msg.replace(/</g, '&lt;')}</div>`).join(''); }
   },
@@ -1826,6 +1934,15 @@ const P = {
       const tot = m.toks.reduce((a, t) => a + t.du, 0); let x = 4;
       m.toks.forEach((t, i) => { const w = t.du / tot * 270; const y = 46 - (rels[i] - lo) / (hi - lo) * 40; g.fillStyle = '#e0a050'; g.fillRect(x, y - 3, Math.max(3, w - 2), 5); x += w; });
     }
+  },
+  renderGems() {
+    const el = $('#gems'); if (!el) return;
+    const esc = x => String(x).replace(/</g, '&lt;');
+    const head = `<div class="hint">${ST.gems.length} of ${S.maxGems} gems · ${ST.gemCands.length} candidate${ST.gemCands.length === 1 ? '' : 's'} waiting${ST.gemCands.length ? ` · judged ${S.gemEveryMin} min after the last judgement` : ''}</div>`;
+    el.innerHTML = head + ST.gems.map(g => { let p = g.first; const notes = g.toks.map(t => noteName(p += t.iv, false)).join(' ');
+      return `<div class="sec gem" data-g="${g.id}"><b>${esc(g.name)}</b>${g.known ? ` <i>(${esc(g.known)})</i>` : ''} · mus ${g.mus.toFixed(2)} · heard ${g.heard || 1}<br>${esc(notes)}<br><span class="hint">${esc(g.reason)}</span><br><button data-sing="${g.id}">Sing</button><button data-del="${g.id}">Remove</button></div>`; }).join('');
+    el.querySelectorAll('[data-sing]').forEach(b => b.onclick = () => { const g = ST.gems.find(x => x.id === +b.dataset.sing); if (g && A.ctx) O.answer({ ...gemAsMotif(g) }); });
+    el.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { const i = ST.gems.findIndex(x => x.id === +b.dataset.del); if (i >= 0) { log(`gem removed by hand: “${ST.gems[i].name}”`); ST.gems.splice(i, 1); ST.learnRev++; saveState(); this.renderGems(); } });
   },
   renderComp() {
     const vs = ST.comp.versions, sel = $('#verSel');
@@ -1875,7 +1992,8 @@ addEventListener('pointermove', () => { document.body.classList.remove('idle'); 
   setInterval(updateDiag, 100);
   setInterval(() => { if (A.started) estimateKey(); }, 3000);
   setInterval(() => {
-    if (S.autoArrange && A.started && ST.motifs.length >= 2 && Date.now() - Math.max(ST.lastArrange, ST.runStart) > S.arrangeEveryMin * 60000) arrange();
+    if (S.autoArrange && A.started && !A.asleep && ST.motifs.length >= 2 && ST.learnRev !== ST.arrangedRev && Date.now() - Math.max(ST.lastArrange, ST.runStart) > S.arrangeEveryMin * 60000) arrange();
+    if (S.gemsOn && A.started && ST.gemCands.length && Date.now() - ST.lastJudge > S.gemEveryMin * 60000) judgeGems();
   }, 30000);
   log('ready — click the painting to wake the machine');
 })();
