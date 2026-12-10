@@ -1641,6 +1641,10 @@ function scoreProblems(p) {
   if (bc.checked && bc.wrong / bc.checked > 0.2) out.push(`${bc.wrong} of ${bc.checked} bars do not add up to the metre ${p.timeSig.n}/${p.timeSig.d} (${bc.barQ} quarter notes per bar), e.g. ${bc.examples.map(e => 'bar ' + e.bar + ' has ' + e.beats).join(', ')}`);
   if (p.seconds < 90) out.push(`it lasts only ${Math.round(p.seconds)} seconds; it should last two to five minutes`);
   if (p.seconds > 330) out.push(`it lasts ${Math.round(p.seconds / 60)} minutes; it should last two to five`);
+  if (p.tempo < 40 || p.tempo > 200) out.push(`the tempo is ♩=${p.tempo}; use an ordinary tempo between 40 and 200 and get the length from the music, not from slowing it down`);
+  // rhythm should be written in ordinary note values: count notes and rests not on a sixteenth-note grid
+  const all = p.mel.concat(p.bass); const off = all.filter(n => Math.abs(n.d * 4 - Math.round(n.d * 4)) > 1e-3 && Math.abs(n.d * 3 - Math.round(n.d * 3)) > 1e-3).length;
+  if (all.length && off / all.length > 0.15) out.push(`${off} of ${all.length} notes have lengths that are not ordinary note values (not whole sixteenths or triplets): the material has been copied in its raw 32nd-note units instead of renotated`);
   return out;
 }
 function chordTones(sym) {
@@ -1659,7 +1663,7 @@ function scoreToR(ver) {
     chords.push({ t: c.t, d: end - c.t, ms: ct.iv.map(x => 48 + ((ct.root + x) % 12) + (x >= 12 ? 12 : 0)), v: 58 });
     const rel = (ct.root - p.key.root + 12) % 12; harm.push({ t: c.t, deg: 0, tri: [rel, rel + ct.iv[1], rel + ct.iv[2]] });
   });
-  return { mel: p.mel, chords, bass: p.bass, harm, beats: p.beats, tempo: clamp(p.tempo, 30, 240), key: p.key, title: ver.arr.title, timeSig: p.timeSig };
+  return { mel: p.mel, chords, bass: p.bass, harm, beats: p.beats, tempo: clamp(p.tempo, 10, 300), key: p.key, title: ver.arr.title, timeSig: p.timeSig };
 }
 // Compare what the score composer says it did with what its melody actually contains.
 function checkDerivation(parsed, derivation, sources) {
