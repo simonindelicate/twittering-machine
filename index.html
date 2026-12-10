@@ -152,6 +152,7 @@ body.idle,body.idle *{cursor:none}
   <div id="comp"></div>
   <div class="row"><button id="bMidi">MIDI</button><button id="bAbc">ABC</button><button id="bXml">MusicXML</button><button id="bWav">Guide WAV</button><button id="bWavMel">Melody-only WAV</button><button id="bWavBird">Bird WAV</button></div>
   <label>Bird WAV: with drone<input type="checkbox" data-k="exportDrone"></label>
+  <label>Bird WAV: with bass line<input type="checkbox" data-k="exportBass"></label>
   <label>Bird WAV: with session sounds<input type="checkbox" data-k="exportSamples"></label>
   <div class="hint">The melody-only WAV is the cleanest input for a melody-conditioned model such as MusicGen-melody.</div>
 
@@ -200,7 +201,7 @@ const DEFAULTS = {
   pitchConfidence: 0.72, showDiag: false, waitAfterMusic: 2.5, composers: 'both', scoreEffort: 'medium', scoreModel: 'gpt-6.1-sol', gemsOn: true, gemNominate: 0.6, gemPush: 0.85, judgeBlind: true, maxGems: 12, gemEveryMin: 3, judgeModel: '', judgeEffort: 'high', composerEffort: 'low', allowKnownGems: true, composerServer: 'off', serverUrl: '/api/compose', musicalityBoost: 1, melodySimplicity: 10, outOfKeyCost: 0.35, minNoteSec: 0.09, phraseEndSec: 1.0, splitRestSec: 1.5, echoFirst: true, replyDelay: 0.5, interruptible: true, predominantPitch: true,
   mergeDist: 0.25, decayPerHour: 0.97, settingsVersion: 3,
   masterVol: 0.8, bedVol: 0.22, voiceVol: 0.6, samplesVol: 0.45, density: 0.5,
-  exportDrone: true, exportSamples: true, presenceMode: 'off', camera: false, glitch: 0.6, showThoughts: true, autostart: false
+  exportDrone: true, exportBass: true, exportSamples: true, presenceMode: 'off', camera: false, glitch: 0.6, showThoughts: true, autostart: false
 };
 let S = Object.assign({}, DEFAULTS, safeJSON(localStorage.getItem('twm.settings')) || {});
 function safeJSON(s) { try { return JSON.parse(s); } catch (e) { return null; } }
@@ -2000,7 +2001,7 @@ async function renderGuide(r, melodyOnly) {
 }
 // the composition as the bird would perform it: its own voice, optionally over the drone,
 // with fragments of sounds remembered from the session drifting through
-async function renderBird(r, { drone, samples }) {
+async function renderBird(r, { drone, bassLine, samples }) {
   const sr = A.sr || 44100, spb = 60 / r.tempo, len = r.beats * spb + 6;
   const oc = new OfflineAudioContext(2, Math.ceil(sr * len), sr);
   const out = oc.createDynamicsCompressor(); out.threshold.value = -16; out.ratio.value = 4; out.connect(oc.destination);
@@ -2033,13 +2034,31 @@ async function renderBird(r, { drone, samples }) {
     lp.connect(amp); amp.connect(bedBus);
     const lfo = oc.createOscillator(); lfo.frequency.value = 0.031; const lg = oc.createGain(); lg.gain.value = 300; lfo.connect(lg); lg.connect(lp.frequency); lfo.start(0);
     const vs = [0, 1, 2, 3, 4].map(i => { const o = oc.createOscillator(); o.type = i < 2 ? 'sine' : 'triangle'; o.detune.value = rand(-7, 7); const g = oc.createGain(); g.gain.value = i < 2 ? 0.2 : 0.07; o.connect(g); g.connect(lp); o.start(0); o.stop(len); return o; });
-    const chordAt = (deg, t) => {
-      const bass = 36 + r.key.root + sc[deg]; const tone = k => sc[(deg + k) % 7] + 12 * Math.floor((deg + k) / 7);
-      const ns = [bass, bass + 7, ...[0, 2, 4].map(k => { let m = 60 + r.key.root + tone(k); while (m > 72) m -= 12; return m; })];
+    // tri: the chord's tones in semitones above the key's root (scores and plans both supply it)
+    const chordAt = (tri, t) => {
+      const bass = 36 + (r.key.root + tri[0]) % 12;
+      const ns = [bass, bass + 7, ...tri.map(x => { let m = 60 + r.key.root + x; while (m > 72) m -= 12; while (m < 60) m += 12; return m; })];
       vs.forEach((o, i) => i === 0 && t === 0 ? o.frequency.setValueAtTime(mtof(ns[i]), 0) : o.frequency.setTargetAtTime(mtof(ns[i]), t, 1.2));
     };
-    let last = -1; for (const h of r.harm) { if (h.deg !== last) { chordAt(h.deg, h.t * spb + 0.5); last = h.deg; } }
-    if (!r.harm.length) chordAt(0, 0);
+    let last = ''; for (const h of r.harm) { const tri = h.tri || triad(h.deg, r.key), k = tri.join(); if (k !== last) { chordAt(tri, last ? h.t * spb + 0.5 : 0); last = k; } }
+    if (!r.harm.length) chordAt([0, r.key.minor ? 3 : 4, 7], 0);
+  }
+  // the composition's bass line: a soft bowed-and-plucked low voice under the drone
+  if (bassLine && r.bass.length) {
+    const bassBus = bus(S.bedVol * 1.6, 0.8, 0.3);
+    for (const n of r.bass) {
+      const t = n.t * spb + 0.5, d = Math.max(0.12, n.d * spb * 0.95), f = mtof(n.m), v = 0.35 + 0.35 * (n.v / 110);
+      const o = oc.createOscillator(), o2 = oc.createOscillator(); o.type = 'triangle'; o2.type = 'sine';
+      o.frequency.value = f; o2.frequency.value = f * 2; o.detune.value = rand(-4, 4);
+      const lp = oc.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 0.7;
+      lp.frequency.setValueAtTime(1400, t); lp.frequency.exponentialRampToValueAtTime(420, t + Math.min(0.4, d));
+      const g2 = oc.createGain(); g2.gain.value = 0.25; o2.connect(g2); g2.connect(lp); o.connect(lp);
+      const g = oc.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(v * 0.5, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(v * 0.3, t + Math.min(0.25, d * 0.5)); g.gain.setValueAtTime(v * 0.3, t + d * 0.85);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.08);
+      lp.connect(g); g.connect(bassBus);
+      for (const x of [o, o2]) { x.start(t); x.stop(t + d + 0.12); }
+    }
   }
   // fragments of the session's remembered sounds, sparse and mostly in the gaps
   if (samples && SAMPLES.length) {
@@ -2118,7 +2137,7 @@ const P = {
       const v = this.version(); if (!v) return; const r = renderComp(v);
       if (S.exportSamples && !SAMPLES.length) log('no remembered sounds loaded — wake the machine first to include them', 'err');
       const b = $('#bWavBird'); b.textContent = 'Rendering…';
-      try { download(wavBlob(await renderBird(r, { drone: S.exportDrone, samples: S.exportSamples })), slug(r.title) + '-bird.wav'); } finally { b.textContent = 'Bird WAV'; }
+      try { download(wavBlob(await renderBird(r, { drone: S.exportDrone, bassLine: S.exportBass, samples: S.exportSamples })), slug(r.title) + '-bird.wav'); } finally { b.textContent = 'Bird WAV'; }
     };
     $('#bWavMel').onclick = async () => { const v = this.version(); if (!v) return; const r = renderComp(v); download(wavBlob(await renderGuide(r, true)), slug(r.title) + '-melody.wav'); };
     $('#verSel').onchange = e => { this.selVer = +e.target.value; this.compDirty = true; };
