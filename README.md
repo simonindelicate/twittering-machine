@@ -127,7 +127,7 @@ in ABC notation — and each produces its own version:
 Every gem must be quoted intact in both. Each version comes with a thought in the bird's voice that
 fades in over the painting, and can be auditioned and exported as MIDI, MusicXML, ABC (scores), a guide
 WAV, a melody-only WAV, or a *Bird WAV*: the composition sung in the bird's own voice, optionally over
-the drone and with fragments of the session's kept sounds. Choose plan, score or both in the panel; each
+the drone (which follows the chords), its bass line, and fragments of the session's kept sounds, each switchable. Choose plan, score or both in the panel; each
 composer has its own reasoning-effort setting, and the score composer can use its own model (default gpt-6.1-sol, OpenAI only; blank uses the main model).
 
 ## Repository layout
