@@ -162,6 +162,8 @@ body.idle,body.idle *{cursor:none}
 
   <h2>Log</h2>
   <div id="log"></div>
+  <div class="row"><button id="bAllSounds">Export all kept sounds (one WAV)</button></div>
+  <div class="hint">Every sound the bird has kept this run, as stored (trimmed and normalised), in the order it heard them, with half a second of silence between each.</div>
 </div>
 
 <script>
@@ -2141,6 +2143,29 @@ const P = {
     };
     $('#bWavMel').onclick = async () => { const v = this.version(); if (!v) return; const r = renderComp(v); download(wavBlob(await renderGuide(r, true)), slug(r.title) + '-melody.wav'); };
     $('#verSel').onchange = e => { this.selVer = +e.target.value; this.compDirty = true; };
+    $('#bAllSounds').onclick = async () => {
+      const b = $('#bAllSounds'); if (b.disabled) return; b.disabled = true; const label = b.textContent; b.textContent = 'collecting…';
+      try {
+        const recs = (await DB.all()).filter(r => r.pcm && r.pcm.byteLength).sort((x, y) => x.t - y.t);
+        if (!recs.length) { log('no kept sounds to export', 'err'); return; }
+        const sr = recs[0].sr || 44100, gap = Math.round(sr * 0.5);
+        // resample (linear) any sound stored at a different rate, then join with silence between
+        const parts = recs.map(r => {
+          const src = new Int16Array(r.pcm), rs = r.sr || sr; if (rs === sr) return src;
+          const n = Math.round(src.length * sr / rs), out = new Int16Array(n);
+          for (let i = 0; i < n; i++) { const x = i * rs / sr, j = Math.floor(x), f = x - j; out[i] = Math.round(src[j] * (1 - f) + (src[Math.min(j + 1, src.length - 1)] || 0) * f); }
+          return out;
+        });
+        const total = parts.reduce((a, p) => a + p.length, 0) + gap * (parts.length + 1);
+        const ab = new ArrayBuffer(44 + total * 2), v = new DataView(ab), ws = (o, str) => { for (let i = 0; i < str.length; i++) v.setUint8(o + i, str.charCodeAt(i)); };
+        ws(0, 'RIFF'); v.setUint32(4, 36 + total * 2, true); ws(8, 'WAVE'); ws(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+        v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); ws(36, 'data'); v.setUint32(40, total * 2, true);
+        const pcm = new Int16Array(ab, 44); let o = gap; for (const p of parts) { pcm.set(p, o); o += p.length + gap; }
+        download(new Blob([ab], { type: 'audio/wav' }), 'twittering-machine-kept-sounds.wav');
+        log(`exported ${recs.length} kept sounds, ${(total / sr / 60).toFixed(1)} min`, 'good');
+      } catch (e) { log('could not export kept sounds: ' + e.message, 'err'); }
+      finally { b.disabled = false; b.textContent = label; }
+    };
     $('#bExport').onclick = () => download(new Blob([JSON.stringify({ exported: new Date().toISOString(), settings: Object.fromEntries(Object.entries(S).filter(([k]) => !/key/i.test(k))), state: ST, samples: SAMPLES.map(s => ({ id: s.id, t: s.t, label: s.label, speech: s.speech, melodic: s.melodic, dur: s.dur, ...smeta(s.id) })) }, null, 1)], { type: 'application/json' }), 'twittering-machine-state.json');
     $('#bImport').onclick = () => $('#fImport').click();
     $('#fImport').onchange = async e => {

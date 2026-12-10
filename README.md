@@ -130,6 +130,10 @@ WAV, a melody-only WAV, or a *Bird WAV*: the composition sung in the bird's own 
 the drone (which follows the chords), its bass line, and fragments of the session's kept sounds, each switchable. Choose plan, score or both in the panel; each
 composer has its own reasoning-effort setting, and the score composer can use its own model (default gpt-6.1-sol, OpenAI only; blank uses the main model).
 
+At the foot of the panel, *Export all kept sounds* writes every sound the bird has stored this run as one
+mono WAV, in the order they were heard, with half a second of silence between them. It reads the browser's
+store directly, so the machine doesn't need to be awake.
+
 ## Repository layout
 
 ```
