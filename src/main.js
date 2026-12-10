@@ -26,7 +26,7 @@ const DEFAULTS = {
   threshold: 2.0, hysteresis: 0.55, habituationSec: 12, minLevelDb: -58,
   speechMode: 'granulate', keepMelodicAudio: true, maxSamples: 200,
   runDays: 14, plasticityStart: 1.0, plasticityFloor: 0.05, plasticityOverride: -1,
-  pitchConfidence: 0.72, showDiag: false, waitAfterMusic: 2.5, composers: 'both', scoreEffort: 'medium', gemsOn: true, gemNominate: 0.6, gemPush: 0.85, judgeBlind: true, maxGems: 12, gemEveryMin: 3, judgeModel: '', judgeEffort: 'high', composerEffort: 'low', allowKnownGems: true, composerServer: 'off', serverUrl: '/api/compose', musicalityBoost: 1, melodySimplicity: 10, outOfKeyCost: 0.35, minNoteSec: 0.09, phraseEndSec: 1.0, splitRestSec: 1.5, echoFirst: true, replyDelay: 0.5, interruptible: true, predominantPitch: true,
+  pitchConfidence: 0.72, showDiag: false, waitAfterMusic: 2.5, composers: 'both', scoreEffort: 'medium', scoreModel: 'gpt-6.1-sol', gemsOn: true, gemNominate: 0.6, gemPush: 0.85, judgeBlind: true, maxGems: 12, gemEveryMin: 3, judgeModel: '', judgeEffort: 'high', composerEffort: 'low', allowKnownGems: true, composerServer: 'off', serverUrl: '/api/compose', musicalityBoost: 1, melodySimplicity: 10, outOfKeyCost: 0.35, minNoteSec: 0.09, phraseEndSec: 1.0, splitRestSec: 1.5, echoFirst: true, replyDelay: 0.5, interruptible: true, predominantPitch: true,
   mergeDist: 0.25, decayPerHour: 0.97, settingsVersion: 3,
   masterVol: 0.8, bedVol: 0.22, voiceVol: 0.6, samplesVol: 0.45, density: 0.5,
   exportDrone: true, exportSamples: true, presenceMode: 'off', camera: false, glitch: 0.6, showThoughts: true, autostart: false
@@ -1446,7 +1446,7 @@ async function arrangeScore(top, gemMotifs) {
     const sources = {}; for (const g of gemMotifs) sources['g' + (g.id - GEM_BASE)] = g; for (const m of top) sources['p' + m.id] = m;
     const report = checkDerivation(sc.parsed, sc.derivation, sources);
     report.problems = sc.problems; report.revised = sc.revised; report.seconds = Math.round(sc.parsed.seconds); report.barCheck = sc.parsed.barCheck;
-    const ver = { kind: 'score', t: Date.now(), arr: { title: sc.title, tempo: sc.parsed.tempo, sections: [], thought: sc.thought, rationale: sc.rationale }, abc: sc.abc, derivation: sc.derivation, report, key: sc.parsed.key, source: useServer() ? 'server composer' : llmModel(), plasticity: plasticity() };
+    const ver = { kind: 'score', t: Date.now(), arr: { title: sc.title, tempo: sc.parsed.tempo, sections: [], thought: sc.thought, rationale: sc.rationale }, abc: sc.abc, derivation: sc.derivation, report, key: sc.parsed.key, source: useServer() ? 'server composer' : (scoreModelName() || llmModel()), plasticity: plasticity() };
     ST.comp.versions.push(ver); if (ST.comp.versions.length > 200) ST.comp.versions.shift();
     saveState(); P.compDirty = true; P.selVer = ST.comp.versions.length - 1;
     setStatus('api', keyStatus() + ' · last call ok');
@@ -1506,6 +1506,7 @@ function fallbackArrange(top, gemMotifs = []) {
   };
 }
 /* ---------------- the score composer: the model writes the music itself ---------------- */
+const scoreModelName = () => S.provider === 'openai' ? (S.scoreModel.trim() || undefined) : undefined;
 async function composeScore(top, gemMotifs) {
   const prevScore = [...ST.comp.versions].reverse().find(v => v.kind === 'score');
   const sys = `You are the composing mind of a mechanical songbird in a gallery, modelled on Paul Klee's Twittering Machine. Visitors teach the bird melodies by singing, whistling or playing simple instruments into a microphone; it keeps them as phrases, and its most memorable ones as GEMS, kept exactly as first heard.
@@ -1521,14 +1522,14 @@ Respond with JSON only: {"title":string,"abc":string (the complete ABC, newlines
     previousScore: prevScore ? { title: prevScore.arr.title, outline: (prevScore.derivation || []).map(d => ({ bars: d.bars, source: d.source, treatment: d.treatment, note: d.note })) } : null
   };
   const userMsg = 'The bird\'s material (reply with the JSON object only):\n' + JSON.stringify(data, null, 1);
-  let reply = parseJSON(await llmCall(sys, userMsg, { effort: S.scoreEffort, maxTokens: 24000 }));
+  let reply = parseJSON(await llmCall(sys, userMsg, { model: scoreModelName(), effort: S.scoreEffort, maxTokens: 24000 }));
   let abc = String(reply.abc || ''), parsed = parseABC(abc), problems = scoreProblems(parsed), revised = false;
   if (problems.length) {
     // one chance to correct it, told exactly what was wrong
     log('score needs revising: ' + problems.join('; '));
     const fix = userMsg + '\n\nA score you just wrote from this material was rejected for these reasons:\n- ' + problems.join('\n- ') + '\nWrite a new, complete score (and derivation) that does not have these problems.';
     try {
-      const r2 = parseJSON(await llmCall(sys, fix, { effort: S.scoreEffort, maxTokens: 24000 }));
+      const r2 = parseJSON(await llmCall(sys, fix, { model: scoreModelName(), effort: S.scoreEffort, maxTokens: 24000 }));
       const abc2 = String(r2.abc || ''), p2 = parseABC(abc2), pr2 = scoreProblems(p2);
       if (p2.mel.length >= 8 && pr2.length <= problems.length) { reply = r2; abc = abc2; parsed = p2; problems = pr2; revised = true; }
     } catch (e) { log('score revision failed: ' + e.message); }

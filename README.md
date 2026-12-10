@@ -125,7 +125,7 @@ Every gem must be quoted intact in both. Each version comes with a thought in th
 fades in over the painting, and can be auditioned and exported as MIDI, MusicXML, ABC (scores), a guide
 WAV, a melody-only WAV, or a *Bird WAV*: the composition sung in the bird's own voice, optionally over
 the drone and with fragments of the session's kept sounds. Choose plan, score or both in the panel; each
-composer has its own reasoning-effort setting.
+composer has its own model setting (default gpt-6.1-sol, OpenAI only; blank uses the main model) and its own reasoning-effort setting.
 
 ## Repository layout
 

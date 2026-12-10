@@ -139,8 +139,9 @@ body.idle,body.idle *{cursor:none}
   <label>Anthropic API key<input type="password" data-k="apiKey" autocomplete="off"></label>
   <label>Anthropic model<input type="text" data-k="model"></label>
   <label>Composers<select data-k="composers"><option value="both">both: plan and written score</option><option value="plan">plan only (renderer)</option><option value="score">written score only</option></select></label>
+  <label>Score composer model<input type="text" data-k="scoreModel" placeholder="same as composer"></label>
   <label>Score composer effort<select data-k="scoreEffort"><option>none</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
-  <div class="hint">The plan composer chooses phrases, transformations and chords and the bird's renderer builds the music from them. The score composer writes the music itself, in ABC, and reports which visitors' material each passage comes from; the bird checks that claim. Each produces its own version.</div>
+  <div class="hint">The plan composer chooses phrases, transformations and chords and the bird's renderer builds the music from them. The score composer writes the music itself, in ABC, and reports which visitors' material each passage comes from; the bird checks that claim. Each produces its own version. The score composer can use a stronger model than the rest (OpenAI only).</div>
   <label>Composer effort<select data-k="composerEffort"><option>none</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
   <label>Arrange every (min)<input type="number" step="5" data-k="arrangeEveryMin"></label>
   <label>Auto-arrange<input type="checkbox" data-k="autoArrange"></label>
