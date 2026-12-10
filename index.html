@@ -1474,22 +1474,29 @@ function toABC(toks, first, tempo, title) {
 }
 const effortOk = e => ['none', 'low', 'medium', 'high', 'xhigh', 'max'].includes(e) ? e : undefined;
 // one call to whichever language model is configured; returns the reply text
+// fetch with a time limit, so a model that never answers cannot leave the bird waiting for ever
+async function fetchT(url, opts, ms = 180000) {
+  const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), ms);
+  try { return await fetch(url, { ...opts, signal: ac.signal }); }
+  catch (e) { if (e.name === 'AbortError') throw new Error(`no reply within ${Math.round(ms / 1000)} s`); throw e; }
+  finally { clearTimeout(tm); }
+}
 async function llmCall(system, user, { model, effort, maxTokens = 8000 } = {}) {
   if (useServer()) {
-    const res = await fetch(S.serverUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ system, user, effort: effortOk(effort) }) });
+    const res = await fetchT(S.serverUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ system, user, effort: effortOk(effort) }) });
     if (!res.ok) throw new Error('server composer ' + res.status + ' ' + (await res.text()).slice(0, 300));
     return (await res.json()).text || '';
   }
   if (S.provider === 'openai') {
     const body = { model: model || S.openaiModel, max_completion_tokens: maxTokens, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] };
     if (effortOk(effort)) body.reasoning_effort = effort;
-    const res = await fetch('https://api.openai.com/v1/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + llmKey() }, body: JSON.stringify(body) });
+    const res = await fetchT('https://api.openai.com/v1/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + llmKey() }, body: JSON.stringify(body) });
     if (!res.ok) throw new Error(res.status + ' ' + (await res.text()).slice(0, 300));
     const j = await res.json(); const txt = (j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
     if (!txt) throw new Error('empty reply (finish_reason: ' + (j.choices && j.choices[0] && j.choices[0].finish_reason) + ')');
     return txt;
   }
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
+  const res = await fetchT('https://api.anthropic.com/v1/messages', {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': llmKey(), 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
     body: JSON.stringify({ model: model || S.model, max_tokens: Math.min(maxTokens, 4000), system, messages: [{ role: 'user', content: user }] })
   });
@@ -1608,6 +1615,7 @@ async function arrangeScore(top, gemMotifs) {
     const sc = await composeScore(top, gemMotifs);
     const sources = {}; for (const g of gemMotifs) sources['g' + (g.id - GEM_BASE)] = g; for (const m of top) sources['p' + m.id] = m;
     const report = checkDerivation(sc.parsed, sc.derivation, sources);
+    report.problems = sc.problems; report.revised = sc.revised; report.seconds = Math.round(sc.parsed.seconds); report.barCheck = sc.parsed.barCheck;
     const ver = { kind: 'score', t: Date.now(), arr: { title: sc.title, tempo: sc.parsed.tempo, sections: [], thought: sc.thought, rationale: sc.rationale }, abc: sc.abc, derivation: sc.derivation, report, key: sc.parsed.key, source: useServer() ? 'server composer' : llmModel(), plasticity: plasticity() };
     ST.comp.versions.push(ver); if (ST.comp.versions.length > 200) ST.comp.versions.shift();
     saveState(); P.compDirty = true; P.selVer = ST.comp.versions.length - 1;
@@ -1673,7 +1681,8 @@ async function composeScore(top, gemMotifs) {
   const sys = `You are the composing mind of a mechanical songbird in a gallery, modelled on Paul Klee's Twittering Machine. Visitors teach the bird melodies by singing, whistling or playing simple instruments into a microphone; it keeps them as phrases, and its most memorable ones as GEMS, kept exactly as first heard.
 Write the bird's composition yourself, as a complete score, built from what the visitors taught it. Each time you are called you revise ONE ongoing piece; keep continuity with your previous score unless the material has changed enough to justify rethinking it.
 The material is given in ABC notation with ids: gems "g1", "g2"…, phrases "p12"… Develop it as a composer would: quote, answer, invert, reverse, fragment, sequence, augment, combine, reharmonise. You may write connecting material of your own, but the piece should be audibly made from what visitors gave. Every gem MUST appear at least once quoted exactly: the same pitches and the same rhythm (you may scale all its durations by one common factor).
-Write in plain ABC 2.1 with these rules: header lines X:1, T:, M: (e.g. 4/4, 3/4, 6/8), L:1/8, Q:1/4=<bpm> (one tempo for the whole piece), K: (e.g. Am, D, Bb, Edor); then two voices: "V:1 name=Bird" (the melody: single notes only, chord symbols in double quotes such as "Am" or "G7" placed before notes to give the harmony, dynamics as !pp! !p! !mp! !mf! !f! !ff!) and "V:2 name=Bass clef=bass" (single notes). Write each voice's music in full under its V: line; bar lines with |, end with |]. No repeat signs, no grace notes, no ornaments, no inline field changes; triplets as (3abc and ties with - are allowed. Aim for 32 to 96 bars.
+HOW THE MATERIAL IS WRITTEN: each phrase and gem is given as a raw record of what was heard, not as a score: L:1/32, no metre (M:none), no bar lines, durations in 32nd-note units, and a Q: giving the speed it was performed at. Do not copy that format. Choose a real metre and tempo for your piece, renotate the material within it (scaling durations as needed, keeping gems' rhythmic proportions exact), and make every bar add up exactly to the metre (a pickup first bar is fine).
+Write in plain ABC 2.1 with these rules: header lines X:1, T:, M: (e.g. 4/4, 3/4, 6/8), L:1/8, Q:1/4=<bpm> (one tempo for the whole piece), K: (e.g. Am, D, Bb, Edor); then two voices: "V:1 name=Bird" (the melody: single notes only, chord symbols in double quotes such as "Am" or "G7" placed before notes to give the harmony, dynamics as !pp! !p! !mp! !mf! !f! !ff!) and "V:2 name=Bass clef=bass" (single notes). Write each voice's music in full under its V: line; bar lines with |, end with |]. No repeat signs, no grace notes, no ornaments, no inline field changes; triplets as (3abc and ties with - are allowed. The piece should last between two and five minutes at your tempo.
 Respond with JSON only: {"title":string,"abc":string (the complete ABC, newlines as \n),"derivation":[{"bars":"1-4","source":"g1"|"p12"|"own","treatment":"quote"|"answer"|"inversion"|"retrograde"|"fragment"|"sequence"|"augmentation"|"diminution"|"combination"|"free","note":string}],"thought":string (one or two sentences in the bird's own voice, shown to visitors),"rationale":string (brief, for the artist)}. The derivation covers the melody from first bar to last.` + (S.canon.trim() ? "\n\nThe bird's canon and disposition:\n" + S.canon.trim() : '');
   const data = {
     roomKey: keyName(A.key), plasticity: +plasticity().toFixed(3), exhibitionDay: +runDaysElapsed().toFixed(2), soundsNoticed: ST.heard,
@@ -1681,18 +1690,28 @@ Respond with JSON only: {"title":string,"abc":string (the complete ABC, newlines
     phrases: top.map(m => ({ id: 'p' + m.id, abc: toABC(m.toks, m.first, m.tempo, 'phrase ' + m.id), weight: +m.w.toFixed(2), timesHeard: m.hits, heardAs: m.label || null })),
     previousScore: prevScore ? { title: prevScore.arr.title, abc: prevScore.abc.slice(0, 6000), derivation: prevScore.derivation } : null
   };
-  const reply = parseJSON(await llmCall(sys, 'The bird\'s material (reply with the JSON object only):\n' + JSON.stringify(data, null, 1), { effort: S.scoreEffort, maxTokens: 24000 }));
-  const abc = String(reply.abc || '');
-  const parsed = parseABC(abc);
+  const userMsg = 'The bird\'s material (reply with the JSON object only):\n' + JSON.stringify(data, null, 1);
+  let reply = parseJSON(await llmCall(sys, userMsg, { effort: S.scoreEffort, maxTokens: 24000 }));
+  let abc = String(reply.abc || ''), parsed = parseABC(abc), problems = scoreProblems(parsed), revised = false;
+  if (problems.length) {
+    // one chance to correct it, told exactly what was wrong
+    log('score needs revising: ' + problems.join('; '));
+    const fix = userMsg + '\n\nYOUR PREVIOUS ATTEMPT had these problems:\n- ' + problems.join('\n- ') + '\nHere it is:\n' + abc.slice(0, 8000) + '\n\nWrite a corrected, complete score (and derivation) that fixes them, keeping what was good.';
+    try {
+      const r2 = parseJSON(await llmCall(sys, fix, { effort: S.scoreEffort, maxTokens: 24000 }));
+      const abc2 = String(r2.abc || ''), p2 = parseABC(abc2), pr2 = scoreProblems(p2);
+      if (p2.mel.length >= 8 && pr2.length <= problems.length) { reply = r2; abc = abc2; parsed = p2; problems = pr2; revised = true; }
+    } catch (e) { log('score revision failed: ' + e.message); }
+  }
   if (parsed.mel.length < 8) throw new Error('the score had too few readable melody notes');
-  return { abc, parsed, title: String(reply.title || parsed.title || 'Untitled score').slice(0, 80), derivation: Array.isArray(reply.derivation) ? reply.derivation.slice(0, 60) : [], thought: String(reply.thought || '').slice(0, 300), rationale: String(reply.rationale || '').slice(0, 1500) };
+  return { abc, parsed, problems, revised, title: String(reply.title || parsed.title || 'Untitled score').slice(0, 80), derivation: Array.isArray(reply.derivation) ? reply.derivation.slice(0, 60) : [], thought: String(reply.thought || '').slice(0, 300), rationale: String(reply.rationale || '').slice(0, 1500) };
 }
 // Read the ABC subset the score composer is asked to write. Returns melody, bass and chord-symbol events in
 // quarter-note beats, plus key, metre and tempo.
 function parseABC(abc) {
   const out = { title: '', key: { root: 0, minor: false }, timeSig: { n: 4, d: 4 }, tempo: 90, voices: {}, order: [] };
   let L = 1 / 8, sig = {}, vid = '1';
-  const voice = id => { if (!out.voices[id]) { out.voices[id] = { id, name: '', notes: [], chords: [], t: 0, bar: 1, acc: {}, vel: 80, lastNote: null, tie: false, tuplet: 0, tupletN: 0, broken: 0 }; out.order.push(id); } return out.voices[id]; };
+  const voice = id => { if (!out.voices[id]) { out.voices[id] = { id, name: '', notes: [], chords: [], t: 0, bar: 1, barStart: 0, barLens: [], acc: {}, vel: 80, lastNote: null, tie: false, tuplet: 0, tupletN: 0, broken: 0 }; out.order.push(id); } return out.voices[id]; };
   const MODES = { '': 0, maj: 0, ion: 0, m: 9, min: 9, aeo: 9, dor: 2, phr: 4, lyd: 5, mix: 7, loc: 11 };
   const PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
   const setKey = k => {
@@ -1729,7 +1748,7 @@ function parseABC(abc) {
       if (c === '"') { const j = line.indexOf('"', i + 1); const txt = j > i ? line.slice(i + 1, j) : ''; if (/^[A-G]/.test(txt)) v.chords.push({ t: v.t, sym: txt }); i = j > i ? j + 1 : line.length; continue; }
       if (c === '!') { const j = line.indexOf('!', i + 1); const d = line.slice(i + 1, j); const vel = { ppp: 30, pp: 40, p: 55, mp: 68, mf: 80, f: 95, ff: 110, fff: 120 }[d]; if (vel) v.vel = vel; i = j > i ? j + 1 : line.length; continue; }
       if (c === '[' && /^[A-Za-z]:/.test(line.slice(i + 1, i + 3))) { const j = line.indexOf(']', i); field(line[i + 1], line.slice(i + 3, j)); i = j + 1; continue; }
-      if (c === '|' || c === ':' || (c === '[' && line[i + 1] === '|')) { while ('|:]['.includes(line[i] || 'x') && i < line.length && !(line[i] === '[' && /[A-Za-z_^=]/.test(line[i + 1] || ''))) { if (line[i] === '|') { v.acc = {}; } i++; } v.bar++; continue; }
+      if (c === '|' || c === ':' || (c === '[' && line[i + 1] === '|')) { while ('|:]['.includes(line[i] || 'x') && i < line.length && !(line[i] === '[' && /[A-Za-z_^=]/.test(line[i + 1] || ''))) { if (line[i] === '|') { v.acc = {}; } i++; } if (v.t > v.barStart + 1e-6) { v.barLens.push(v.t - v.barStart); v.barStart = v.t; v.bar++; } continue; }
       if (c === '(' && /\d/.test(line[i + 1] || '')) { v.tuplet = +line[i + 1]; v.tupletN = v.tuplet; i += 2; continue; }
       if (c === '-') { v.tie = true; i++; continue; }
       if (c === '>' || c === '<') { v.broken = c === '>' ? 1 : -1; i++; continue; }
@@ -1778,6 +1797,20 @@ function parseABC(abc) {
   out.mel = melV ? melV.notes : []; out.bass = bassV ? bassV.notes : [];
   out.chordSyms = melV ? melV.chords : [];
   out.beats = Math.max(0, ...vs.map(v => v.t));
+  // do the bars add up to the metre? (the first bar may be a pickup, the last may be short)
+  const barQ = out.timeSig.n * 4 / out.timeSig.d;
+  const lens = melV ? melV.barLens.slice() : []; if (melV && melV.t > melV.barStart + 1e-6) lens.push(melV.t - melV.barStart);
+  const inner = lens.slice(1, -1);
+  out.barCheck = { barQ, bars: lens.length, wrong: inner.filter(x => Math.abs(x - barQ) > 1e-3).length, checked: inner.length, examples: inner.map((x, k) => ({ bar: k + 2, beats: +x.toFixed(3) })).filter(b => Math.abs(b.beats - barQ) > 1e-3).slice(0, 6) };
+  out.seconds = out.beats * 60 / Math.max(1, out.tempo);
+  return out;
+}
+function scoreProblems(p) {
+  const out = [], bc = p.barCheck || { checked: 0, wrong: 0 };
+  if (p.mel.length < 8) out.push('the melody voice has almost no readable notes');
+  if (bc.checked && bc.wrong / bc.checked > 0.2) out.push(`${bc.wrong} of ${bc.checked} bars do not add up to the metre ${p.timeSig.n}/${p.timeSig.d} (${bc.barQ} quarter notes per bar), e.g. ${bc.examples.map(e => 'bar ' + e.bar + ' has ' + e.beats).join(', ')}`);
+  if (p.seconds < 90) out.push(`it lasts only ${Math.round(p.seconds)} seconds; it should last two to five minutes`);
+  if (p.seconds > 330) out.push(`it lasts ${Math.round(p.seconds / 60)} minutes; it should last two to five`);
   return out;
 }
 function chordTones(sym) {
@@ -2174,6 +2207,7 @@ const P = {
     if (v.kind === 'score') {
       const rp = v.report || { gems: [], sections: [], derivedPct: 0 };
       $('#comp').innerHTML = `<p><b>${esc(a.title)}</b> <span class="hint">[written score]</span><br>${keyName(r.key)} · ${r.timeSig.n}/${r.timeSig.d} · ♩=${r.tempo} · ${mins.toFixed(1)} min · ${esc(v.source)} · plasticity ${(v.plasticity || 0).toFixed(2)}</p>` +
+        (rp.barCheck ? `<div class="hint">${rp.barCheck.bars} bars · ${rp.barCheck.checked ? (rp.barCheck.checked - rp.barCheck.wrong) + ' of ' + rp.barCheck.checked + ' inner bars fit the metre' : ''}${rp.revised ? ' · revised once after checking' : ''}${rp.problems && rp.problems.length ? ' · still: ' + esc(rp.problems.join('; ')) : ''}</div>` : '') +
         `<p>${rp.derivedPct}% of ${rp.melodyNotes} melody notes belong to five-note figures found in the visitors' material (as heard, transposed, inverted or reversed).</p>` +
         (rp.gems.length ? `<div class="hint">gems: ${rp.gems.map(g => `${g.id} ${g.status}${g.bar ? ' (bar ' + g.bar + ')' : ''}`).join(' · ')}</div>` : '') +
         (v.derivation || []).map((d, k) => { const c = rp.sections[k] && rp.sections[k].match; return `<div class="sec">bars ${esc(d.bars)} — ${esc(d.source)} · ${esc(d.treatment)}${c ? ` · matched ${c.longest} of ${c.of} notes${c.how && c.how !== 'as' ? ' ' + c.how : ''}` : ''}${d.note ? '<br><span class="hint">' + esc(d.note) + '</span>' : ''}</div>`; }).join('') +
