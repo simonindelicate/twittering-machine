@@ -116,13 +116,14 @@ body.idle,body.idle *{cursor:none}
   <div class="row"><button id="bJudge">Judge candidates now</button></div>
   <label>Keep gems<input type="checkbox" data-k="gemsOn"></label>
   <label>Nominate from musicality<input type="number" step="0.05" data-k="gemNominate"></label>
-  <label>Must accept from musicality<input type="number" step="0.05" data-k="gemPush"></label>
+  <label>Automatic gem from musicality<input type="number" step="0.05" data-k="gemPush"></label>
+  <label>Judge blind (no scores shown)<input type="checkbox" data-k="judgeBlind"></label>
   <label>Most gems<input type="number" step="1" data-k="maxGems"></label>
   <label>Judge every (min)<input type="number" step="1" data-k="gemEveryMin"></label>
   <label>Judge model<input type="text" data-k="judgeModel" placeholder="same as composer"></label>
   <label>Judge effort<select data-k="judgeEffort"><option>none</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
   <label>Recognised tunes can be gems<input type="checkbox" data-k="allowKnownGems"></label>
-  <div class="hint">Phrases scoring at least the nomination level are kept, exactly as heard, as candidates (even when plasticity is too low to learn them). Every few minutes the judge model compares them with the existing gems and decides; anything at or above the "must accept" level is accepted unless the judge gives a specific reason. Gems never change, are never forgotten, and are quoted intact in every composition. Effort is OpenAI's reasoning effort (ignored by other providers).</div>
+  <div class="hint">Phrases scoring at least the nomination level are kept, exactly as heard, as candidates (even when plasticity is too low to learn them). Anything at or above the automatic level becomes a gem without judgement; the judge only names it. Every few minutes the judge model decides the rest from the notes alone (blind: it is not shown the musicality score). Gems never change, are never forgotten, and are quoted intact in every composition. Effort is OpenAI's reasoning effort (ignored by other providers).</div>
 
   <h2>Repertoire</h2>
   <div id="rep"></div>

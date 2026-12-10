@@ -26,14 +26,15 @@ const DEFAULTS = {
   threshold: 2.0, hysteresis: 0.55, habituationSec: 12, minLevelDb: -58,
   speechMode: 'granulate', keepMelodicAudio: true, maxSamples: 200,
   runDays: 14, plasticityStart: 1.0, plasticityFloor: 0.05, plasticityOverride: -1,
-  pitchConfidence: 0.72, showDiag: false, waitAfterMusic: 2.5, gemsOn: true, gemNominate: 0.6, gemPush: 0.75, maxGems: 12, gemEveryMin: 3, judgeModel: '', judgeEffort: 'high', composerEffort: 'low', allowKnownGems: true, composerServer: 'off', serverUrl: '/api/compose', musicalityBoost: 1, melodySimplicity: 10, outOfKeyCost: 0.35, minNoteSec: 0.09, phraseEndSec: 1.0, splitRestSec: 1.5, echoFirst: true, replyDelay: 0.5, interruptible: true, predominantPitch: true,
-  mergeDist: 0.25, decayPerHour: 0.97, settingsVersion: 2,
+  pitchConfidence: 0.72, showDiag: false, waitAfterMusic: 2.5, gemsOn: true, gemNominate: 0.6, gemPush: 0.85, judgeBlind: true, maxGems: 12, gemEveryMin: 3, judgeModel: '', judgeEffort: 'high', composerEffort: 'low', allowKnownGems: true, composerServer: 'off', serverUrl: '/api/compose', musicalityBoost: 1, melodySimplicity: 10, outOfKeyCost: 0.35, minNoteSec: 0.09, phraseEndSec: 1.0, splitRestSec: 1.5, echoFirst: true, replyDelay: 0.5, interruptible: true, predominantPitch: true,
+  mergeDist: 0.25, decayPerHour: 0.97, settingsVersion: 3,
   masterVol: 0.8, bedVol: 0.22, voiceVol: 0.6, samplesVol: 0.45, density: 0.5,
   exportDrone: true, exportSamples: true, presenceMode: 'off', camera: false, glitch: 0.6, showThoughts: true, autostart: false
 };
 let S = Object.assign({}, DEFAULTS, safeJSON(localStorage.getItem('twm.settings')) || {});
 function safeJSON(s) { try { return JSON.parse(s); } catch (e) { return null; } }
 if ((S.settingsVersion || 1) < 2) { S.mergeDist = 0.25; S.settingsVersion = 2; localStorage.setItem('twm.settings', JSON.stringify(S)); }
+if (S.settingsVersion < 3) { S.gemPush = 0.85; S.judgeBlind = true; S.settingsVersion = 3; localStorage.setItem('twm.settings', JSON.stringify(S)); }
 function saveSettings() { localStorage.setItem('twm.settings', JSON.stringify(S)); }
 
 function freshState() {
@@ -1344,6 +1345,10 @@ function nominateGem(toks, first, tempo, mus, label) {
   saveState();
 }
 function mintGem(c, d, source) {
+  if (ST.gems.length >= S.maxGems) { // make room: drop the least musical judged gem
+    let wi = -1; ST.gems.forEach((g, i) => { if (wi < 0 || g.mus < ST.gems[wi].mus) wi = i; });
+    if (wi >= 0 && ST.gems[wi].mus < c.mus) { log(`gem retired to make room: “${ST.gems[wi].name}”`); ST.gems.splice(wi, 1); } else return null;
+  }
   const g = { id: ST.nextGem++, toks: c.toks, first: c.first, tempo: c.tempo, mus: c.mus, heard: c.heard || 1, born: c.t, minted: Date.now(), last: c.t,
     name: String(d.name || 'untitled gem').slice(0, 60), reason: String(d.reason || '').slice(0, 400), known: d.known ? String(d.known).slice(0, 120) : null, source };
   ST.gems.push(g); ST.learnRev++;
@@ -1355,38 +1360,51 @@ function mintGem(c, d, source) {
 async function judgeGems() {
   if (!ST.gemCands.length || judgingNow) return;
   judgingNow = true; ST.lastJudge = Date.now();
-  const cands = ST.gemCands.splice(0, ST.gemCands.length); saveState();
+  const all = ST.gemCands.splice(0, ST.gemCands.length); saveState();
+  // very musical phrases become gems whatever the judge thinks; the judge decides everything else
+  const forced = all.filter(c => c.mus >= S.gemPush), cands = all.filter(c => c.mus < S.gemPush);
   try {
     if (!(useServer() || llmKey())) {
       // no model available: only the clearly exceptional are kept, unnamed
-      for (const c of cands) if (c.mus >= S.gemPush && ST.gems.length < S.maxGems) mintGem(c, { name: 'unjudged gem', reason: `musicality ${c.mus.toFixed(2)} (no judge model configured)` }, 'rule');
+      for (const c of forced) if (ST.gems.length < S.maxGems) mintGem(c, { name: 'unjudged gem', reason: `musicality ${c.mus.toFixed(2)} (no judge model configured)` }, 'musicality');
       return;
     }
     const system = `You are the composing mind of a mechanical songbird in a gallery, modelled on Paul Klee's Twittering Machine. The bird learns melodies from its visitors, but its memory slowly hardens; only phrases you judge to be GEMS are kept forever, exactly as first heard, and quoted in every composition.
 Your task now is to judge new candidate phrases. A gem is a melody memorable enough that a listener would carry it away and hum it later: a hook, a shapely line with a satisfying ending, something with character. Most phrases are not gems. Compare each candidate against the existing gems, which set the standard.
-Each candidate carries a musicality score (0-1) from simple measures of tonality, cadence, contour, rhythm and repetition. Any candidate with musicality >= ${S.gemPush} MUST be accepted unless you give a specific musical reason it is not memorable. Below that, accept only what you genuinely find memorable.
+Judge from the notes alone. Accept only what you genuinely find memorable.${S.judgeBlind ? '' : ' Each candidate also carries a musicality score (0-1) from simple measures of tonality, cadence, contour, rhythm and repetition; treat it as a hint, not a verdict.'}
+Some phrases arrive already accepted ("accepted"): they have been made gems automatically. Do not judge them; give each a name and a one-sentence reason why it works, as you would for a gem you accepted.
 If you recognise a candidate as a known melody (a song, an aria, a theme, a jingle), say which in "known". ${S.allowKnownGems ? 'Known melodies may become gems: the bird has learned them from its visitors all the same.' : 'Known melodies must NOT become gems; only melodies that do not belong to an existing work count.'}
 The collection holds at most ${S.maxGems} gems. If it is full and a candidate is better than an existing gem, you may list existing gem ids in "demote" to make room.
-Respond with JSON only: {"decisions":[{"candidate":string,"verdict":"gem"|"not","name":string (a short evocative title for a gem),"reason":string (one sentence of musical reasoning),"known":string|null}],"demote":[integer],"thought":string (if any gem was accepted, one sentence in the bird's own voice about it, shown to visitors; else "")}` + (S.canon.trim() ? "\n\nThe bird's canon and disposition:\n" + S.canon.trim() : '');
+Respond with JSON only: {"decisions":[{"candidate":string,"verdict":"gem"|"not","name":string (a short evocative title for a gem),"reason":string (one sentence of musical reasoning),"known":string|null}],"named":[{"accepted":string,"name":string,"reason":string,"known":string|null}],"demote":[integer],"thought":string (if any gem was accepted or named, one sentence in the bird's own voice about it, shown to visitors; else "")}` + (S.canon.trim() ? "\n\nThe bird's canon and disposition:\n" + S.canon.trim() : '');
     const data = {
-      gems: ST.gems.map(g => ({ id: g.id, name: g.name, abc: toABC(g.toks, g.first, g.tempo, g.name), musicality: +g.mus.toFixed(2), timesHeard: g.heard || 1 })),
-      candidates: cands.map((c, i) => ({ candidate: 'c' + (i + 1), abc: toABC(c.toks, c.first, c.tempo, 'candidate ' + (i + 1)), musicality: +c.mus.toFixed(2),
-        breakdown: Object.fromEntries(Object.entries(c.parts || {}).map(([k, v]) => [k, +v.toFixed(2)])), timesHeard: c.heard || 1, heardAs: c.label || null, heardAt: new Date(c.t).toISOString() })),
+      gems: ST.gems.map(g => ({ id: g.id, name: g.name, abc: toABC(g.toks, g.first, g.tempo, g.name), timesHeard: g.heard || 1 })),
+      accepted: forced.map((c, i) => ({ accepted: 'a' + (i + 1), abc: toABC(c.toks, c.first, c.tempo, 'accepted ' + (i + 1)), timesHeard: c.heard || 1 })),
+      candidates: cands.map((c, i) => ({ candidate: 'c' + (i + 1), abc: toABC(c.toks, c.first, c.tempo, 'candidate ' + (i + 1)),
+        ...(S.judgeBlind ? {} : { musicality: +c.mus.toFixed(2), breakdown: Object.fromEntries(Object.entries(c.parts || {}).map(([k, v]) => [k, +v.toFixed(2)])) }),
+        timesHeard: c.heard || 1, heardAs: c.label || null, heardAt: new Date(c.t).toISOString() })),
       roomKey: keyName(A.key), plasticity: +plasticity().toFixed(3)
     };
     const reply = parseJSON(await llmCall(system, 'Candidates and current gems (reply with the JSON object only):\n' + JSON.stringify(data, null, 1), { model: S.judgeModel.trim() || undefined, effort: S.judgeEffort, maxTokens: 16000 }));
     for (const id of (reply.demote || [])) { const i = ST.gems.findIndex(g => g.id === +id); if (i >= 0) { log(`gem demoted: “${ST.gems[i].name}”`); ST.gemLog.push({ t: Date.now(), name: ST.gems[i].name, verdict: 'demoted' }); ST.gems.splice(i, 1); } }
     let minted = 0;
+    const judgeName = S.provider === 'openai' && !useServer() ? (S.judgeModel.trim() || S.openaiModel) : 'judge';
+    forced.forEach((c, i) => {
+      const n = (reply.named || []).find(x => parseInt(String(x.accepted).replace(/\D/g, ''), 10) === i + 1) || {};
+      { if (mintGem(c, { name: n.name || 'untitled gem', reason: (n.reason ? n.reason + ' ' : '') + `(kept for its musicality, ${c.mus.toFixed(2)})`, known: n.known }, 'musicality')) minted++; }
+      ST.gemLog.push({ t: Date.now(), verdict: 'forced', name: n.name || null, reason: n.reason || '', known: n.known || null, mus: c.mus });
+    });
     (reply.decisions || []).forEach(d => {
       const i = parseInt(String(d.candidate).replace(/\D/g, ''), 10) - 1; const c = cands[i]; if (!c) return;
-      if (d.verdict === 'gem' && (S.allowKnownGems || !d.known) && ST.gems.length < S.maxGems) { mintGem(c, d, S.provider === 'openai' && !useServer() ? (S.judgeModel.trim() || S.openaiModel) : 'judge'); minted++; }
+      if (d.verdict === 'gem' && (S.allowKnownGems || !d.known)) { if (mintGem(c, d, judgeName)) minted++; }
       else { log(`not a gem (musicality ${c.mus.toFixed(2)}): ${String(d.reason || '').slice(0, 200)}${d.known ? ' — recognised as ' + d.known : ''}`); }
       ST.gemLog.push({ t: Date.now(), verdict: d.verdict, name: d.name || null, reason: d.reason || '', known: d.known || null, mus: c.mus });
     });
     if (ST.gemLog.length > 200) ST.gemLog.splice(0, ST.gemLog.length - 200);
     if (minted && reply.thought) V.think(String(reply.thought).slice(0, 300));
   } catch (e) {
-    ST.gemCands.push(...cands); ST.gemCands.length = Math.min(ST.gemCands.length, 8); // try again next time
+    // the judge was unreachable: forced gems are kept unnamed, the rest wait for next time
+    for (const c of forced) mintGem(c, { name: 'unnamed gem', reason: `kept for its musicality, ${c.mus.toFixed(2)} (the judge could not be reached)` }, 'musicality');
+    ST.gemCands.push(...cands); ST.gemCands.length = Math.min(ST.gemCands.length, 8);
     log('gem judgement failed: ' + e.message + callHint(e), 'err');
   } finally { judgingNow = false; saveState(); P.gemsDirty = true; }
 }
