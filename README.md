@@ -118,8 +118,11 @@ in ABC notation — and each produces its own version:
   symbols and dynamics, and a bass line), with a derivation saying where each passage comes from — which
   gem or phrase, and what was done to it — or that it is the bird's own. The bird checks the claim: it
   reports what share of the melody is made of five-note figures found in the visitors' material
-  (as heard, transposed, inverted or reversed), whether each gem is quoted exactly and at its own pitch,
-  and how much of each claimed source each passage really contains.
+  (as heard, transposed, inverted or reversed), whether each gem is quoted (all its pitches in order, rhythm kept
+  to within a sixteenth's rounding) and at its own pitch, and how much of each claimed source each passage
+  really contains. A score with a gem missing, or with its rhythm lost, gets one revision, like a score whose
+  bars don't add up. The composer is told the title and outline (bars, source, treatment) of its previous
+  score as memory, never its notes or its own comments on them.
 
 Every gem must be quoted intact in both. Each version comes with a thought in the bird's voice that
 fades in over the painting, and can be auditioned and exported as MIDI, MusicXML, ABC (scores), a guide
