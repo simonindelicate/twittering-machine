@@ -26,7 +26,7 @@ const DEFAULTS = {
   threshold: 2.0, hysteresis: 0.55, habituationSec: 12, minLevelDb: -58,
   speechMode: 'granulate', keepMelodicAudio: true, maxSamples: 200,
   runDays: 14, plasticityStart: 1.0, plasticityFloor: 0.05, plasticityOverride: -1,
-  pitchConfidence: 0.72, showDiag: false, waitAfterMusic: 2.5, gemsOn: true, gemNominate: 0.6, gemPush: 0.85, judgeBlind: true, maxGems: 12, gemEveryMin: 3, judgeModel: '', judgeEffort: 'high', composerEffort: 'low', allowKnownGems: true, composerServer: 'off', serverUrl: '/api/compose', musicalityBoost: 1, melodySimplicity: 10, outOfKeyCost: 0.35, minNoteSec: 0.09, phraseEndSec: 1.0, splitRestSec: 1.5, echoFirst: true, replyDelay: 0.5, interruptible: true, predominantPitch: true,
+  pitchConfidence: 0.72, showDiag: false, waitAfterMusic: 2.5, composers: 'both', scoreEffort: 'medium', gemsOn: true, gemNominate: 0.6, gemPush: 0.85, judgeBlind: true, maxGems: 12, gemEveryMin: 3, judgeModel: '', judgeEffort: 'high', composerEffort: 'low', allowKnownGems: true, composerServer: 'off', serverUrl: '/api/compose', musicalityBoost: 1, melodySimplicity: 10, outOfKeyCost: 0.35, minNoteSec: 0.09, phraseEndSec: 1.0, splitRestSec: 1.5, echoFirst: true, replyDelay: 0.5, interruptible: true, predominantPitch: true,
   mergeDist: 0.25, decayPerHour: 0.97, settingsVersion: 3,
   masterVol: 0.8, bedVol: 0.22, voiceVol: 0.6, samplesVol: 0.45, density: 0.5,
   exportDrone: true, exportSamples: true, presenceMode: 'off', camera: false, glitch: 0.6, showThoughts: true, autostart: false
@@ -1417,6 +1417,7 @@ async function arrange() {
   ST.arrangedRev = ST.learnRev;
   const prev = ST.comp.versions[ST.comp.versions.length - 1];
   let arr = null, source = 'rule-based';
+  if (S.composers === 'score') { ST.lastArrange = Date.now(); await arrangeScore(top, gemMotifs); return; }
   if (useServer() || llmKey()) {
     try { setStatus('api', 'arranging…'); arr = await llmArrange(top, prev, gemMotifs); source = useServer() ? 'server composer' : llmModel(); setStatus('api', keyStatus() + ' · last call ok'); }
     catch (e) { setStatus('api', 'error'); log('arrangement call failed: ' + e.message + callHint(e) + ' — using rule-based arranger', 'err'); }
@@ -1428,6 +1429,23 @@ async function arrange() {
   saveState(); P.compDirty = true; P.selVer = ST.comp.versions.length - 1;
   log(`composition revised: “${arr.title}” (${arr.sections.length} sections, ${source})`, 'good');
   if (arr.thought) V.think(arr.thought);
+  if (S.composers !== 'plan') await arrangeScore(top, gemMotifs);
+}
+async function arrangeScore(top, gemMotifs) {
+  if (!(useServer() || llmKey())) { log('the score composer needs a model — skipped'); return; }
+  try {
+    setStatus('api', 'writing score…');
+    const sc = await composeScore(top, gemMotifs);
+    const sources = {}; for (const g of gemMotifs) sources['g' + (g.id - GEM_BASE)] = g; for (const m of top) sources['p' + m.id] = m;
+    const report = checkDerivation(sc.parsed, sc.derivation, sources);
+    const ver = { kind: 'score', t: Date.now(), arr: { title: sc.title, tempo: sc.parsed.tempo, sections: [], thought: sc.thought, rationale: sc.rationale }, abc: sc.abc, derivation: sc.derivation, report, key: sc.parsed.key, source: useServer() ? 'server composer' : llmModel(), plasticity: plasticity() };
+    ST.comp.versions.push(ver); if (ST.comp.versions.length > 200) ST.comp.versions.shift();
+    saveState(); P.compDirty = true; P.selVer = ST.comp.versions.length - 1;
+    setStatus('api', keyStatus() + ' · last call ok');
+    const missing = report.gems.filter(g => g.status === 'missing').length;
+    log(`score written: “${sc.title}” (${sc.parsed.mel.length} melody notes, ${report.derivedPct}% traceable to visitors' material${missing ? `, ${missing} gem(s) not quoted` : ''})`, 'good');
+    if (sc.thought) setTimeout(() => V.think(sc.thought), 30000);
+  } catch (e) { setStatus('api', 'error'); log('score composer failed: ' + e.message + callHint(e), 'err'); }
 }
 async function llmArrange(top, prev, gemMotifs = []) {
   const flats = keyUsesFlats(A.key);
@@ -1479,12 +1497,190 @@ function fallbackArrange(top, gemMotifs = []) {
     ]
   };
 }
+/* ---------------- the score composer: the model writes the music itself ---------------- */
+async function composeScore(top, gemMotifs) {
+  const prevScore = [...ST.comp.versions].reverse().find(v => v.kind === 'score');
+  const sys = `You are the composing mind of a mechanical songbird in a gallery, modelled on Paul Klee's Twittering Machine. Visitors teach the bird melodies by singing, whistling or playing simple instruments into a microphone; it keeps them as phrases, and its most memorable ones as GEMS, kept exactly as first heard.
+Write the bird's composition yourself, as a complete score, built from what the visitors taught it. Each time you are called you revise ONE ongoing piece; keep continuity with your previous score unless the material has changed enough to justify rethinking it.
+The material is given in ABC notation with ids: gems "g1", "g2"…, phrases "p12"… Develop it as a composer would: quote, answer, invert, reverse, fragment, sequence, augment, combine, reharmonise. You may write connecting material of your own, but the piece should be audibly made from what visitors gave. Every gem MUST appear at least once quoted exactly: the same pitches and the same rhythm (you may scale all its durations by one common factor).
+Write in plain ABC 2.1 with these rules: header lines X:1, T:, M: (e.g. 4/4, 3/4, 6/8), L:1/8, Q:1/4=<bpm> (one tempo for the whole piece), K: (e.g. Am, D, Bb, Edor); then two voices: "V:1 name=Bird" (the melody: single notes only, chord symbols in double quotes such as "Am" or "G7" placed before notes to give the harmony, dynamics as !pp! !p! !mp! !mf! !f! !ff!) and "V:2 name=Bass clef=bass" (single notes). Write each voice's music in full under its V: line; bar lines with |, end with |]. No repeat signs, no grace notes, no ornaments, no inline field changes; triplets as (3abc and ties with - are allowed. Aim for 32 to 96 bars.
+Respond with JSON only: {"title":string,"abc":string (the complete ABC, newlines as \n),"derivation":[{"bars":"1-4","source":"g1"|"p12"|"own","treatment":"quote"|"answer"|"inversion"|"retrograde"|"fragment"|"sequence"|"augmentation"|"diminution"|"combination"|"free","note":string}],"thought":string (one or two sentences in the bird's own voice, shown to visitors),"rationale":string (brief, for the artist)}. The derivation covers the melody from first bar to last.` + (S.canon.trim() ? "\n\nThe bird's canon and disposition:\n" + S.canon.trim() : '');
+  const data = {
+    roomKey: keyName(A.key), plasticity: +plasticity().toFixed(3), exhibitionDay: +runDaysElapsed().toFixed(2), soundsNoticed: ST.heard,
+    gems: gemMotifs.map(g => { const gem = ST.gems.find(x => GEM_BASE + x.id === g.id); return { id: 'g' + gem.id, name: gem.name, abc: toABC(g.toks, g.first, g.tempo, gem.name), whyGem: gem.reason, known: gem.known }; }),
+    phrases: top.map(m => ({ id: 'p' + m.id, abc: toABC(m.toks, m.first, m.tempo, 'phrase ' + m.id), weight: +m.w.toFixed(2), timesHeard: m.hits, heardAs: m.label || null })),
+    previousScore: prevScore ? { title: prevScore.arr.title, abc: prevScore.abc.slice(0, 6000), derivation: prevScore.derivation } : null
+  };
+  const reply = parseJSON(await llmCall(sys, 'The bird\'s material (reply with the JSON object only):\n' + JSON.stringify(data, null, 1), { effort: S.scoreEffort, maxTokens: 24000 }));
+  const abc = String(reply.abc || '');
+  const parsed = parseABC(abc);
+  if (parsed.mel.length < 8) throw new Error('the score had too few readable melody notes');
+  return { abc, parsed, title: String(reply.title || parsed.title || 'Untitled score').slice(0, 80), derivation: Array.isArray(reply.derivation) ? reply.derivation.slice(0, 60) : [], thought: String(reply.thought || '').slice(0, 300), rationale: String(reply.rationale || '').slice(0, 1500) };
+}
+// Read the ABC subset the score composer is asked to write. Returns melody, bass and chord-symbol events in
+// quarter-note beats, plus key, metre and tempo.
+function parseABC(abc) {
+  const out = { title: '', key: { root: 0, minor: false }, timeSig: { n: 4, d: 4 }, tempo: 90, voices: {}, order: [] };
+  let L = 1 / 8, sig = {}, vid = '1';
+  const voice = id => { if (!out.voices[id]) { out.voices[id] = { id, name: '', notes: [], chords: [], t: 0, bar: 1, acc: {}, vel: 80, lastNote: null, tie: false, tuplet: 0, tupletN: 0, broken: 0 }; out.order.push(id); } return out.voices[id]; };
+  const MODES = { '': 0, maj: 0, ion: 0, m: 9, min: 9, aeo: 9, dor: 2, phr: 4, lyd: 5, mix: 7, loc: 11 };
+  const PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  const setKey = k => {
+    sig = {}; const m = String(k).trim().match(/^([A-Ga-g])([#b]?)\s*([A-Za-z]*)/); if (!m) return;
+    const tonic = (PC[m[1].toUpperCase()] + (m[2] === '#' ? 1 : m[2] === 'b' ? -1 : 0) + 12) % 12;
+    const mode = (m[3] || '').toLowerCase().slice(0, 3); const off = MODES[mode] != null ? MODES[mode] : (mode === 'm' ? 9 : 0);
+    const majRoot = (tonic - off + 12) % 12;
+    const fifths = { 0: 0, 7: 1, 2: 2, 9: 3, 4: 4, 11: 5, 6: 6, 1: -5, 8: -4, 3: -3, 10: -2, 5: -1 }[majRoot];
+    if (fifths > 0) 'FCGDAEB'.slice(0, fifths).split('').forEach(l => sig[l] = 1);
+    if (fifths < 0) 'BEADGCF'.slice(0, -fifths).split('').forEach(l => sig[l] = -1);
+    out.key = { root: tonic, minor: [9, 2, 4, 11].includes(off) };
+  };
+  const field = (k, v) => {
+    if (k === 'T' && !out.title) out.title = v.trim();
+    else if (k === 'M') { const m = v.trim().match(/^(\d+)\/(\d+)/); out.timeSig = m ? { n: +m[1], d: +m[2] } : (v.trim() === 'C|' ? { n: 2, d: 2 } : { n: 4, d: 4 }); }
+    else if (k === 'L') { const m = v.trim().match(/^(\d+)\/(\d+)/); if (m) L = +m[1] / +m[2]; }
+    else if (k === 'Q') { const m = v.match(/(\d+)\/(\d+)\s*=\s*(\d+)/) || v.match(/^\s*(\d+)\s*$/); if (m) out.tempo = m[3] ? Math.round(+m[3] * (+m[1] / +m[2]) * 4) : +m[1]; }
+    else if (k === 'K') setKey(v);
+    else if (k === 'V') { const m = v.trim().match(/^(\S+)(.*)$/); vid = m ? m[1] : '1'; const vo = voice(vid); const nm = (m && m[2] || '').match(/name\s*=\s*"?([^"\s]+)/); if (nm) vo.name = nm[1]; if (/clef\s*=\s*bass/.test(v)) vo.bassClef = true; }
+  };
+  const parseLen = (str, i) => { // returns [multiplier, newIndex]
+    let num = '', den = 1, j = i; while (/\d/.test(str[j] || '')) num += str[j++];
+    let mult = num ? +num : 1;
+    if (str[j] === '/') { let slashes = 0; while (str[j] === '/') { slashes++; j++; } let d = ''; while (/\d/.test(str[j] || '')) d += str[j++]; den = d ? +d : Math.pow(2, slashes); }
+    return [mult / den, j];
+  };
+  for (let raw of abc.split(/\r?\n/)) {
+    const line = raw.replace(/%.*$/, '');
+    const hf = line.match(/^([A-Za-z]):(.*)$/);
+    if (hf) { field(hf[1], hf[2]); continue; }
+    const v = voice(vid); let i = 0;
+    while (i < line.length) {
+      const c = line[i];
+      if (c === '"') { const j = line.indexOf('"', i + 1); const txt = j > i ? line.slice(i + 1, j) : ''; if (/^[A-G]/.test(txt)) v.chords.push({ t: v.t, sym: txt }); i = j > i ? j + 1 : line.length; continue; }
+      if (c === '!') { const j = line.indexOf('!', i + 1); const d = line.slice(i + 1, j); const vel = { ppp: 30, pp: 40, p: 55, mp: 68, mf: 80, f: 95, ff: 110, fff: 120 }[d]; if (vel) v.vel = vel; i = j > i ? j + 1 : line.length; continue; }
+      if (c === '[' && /^[A-Za-z]:/.test(line.slice(i + 1, i + 3))) { const j = line.indexOf(']', i); field(line[i + 1], line.slice(i + 3, j)); i = j + 1; continue; }
+      if (c === '|' || c === ':' || (c === '[' && line[i + 1] === '|')) { while ('|:]['.includes(line[i] || 'x') && i < line.length && !(line[i] === '[' && /[A-Za-z_^=]/.test(line[i + 1] || ''))) { if (line[i] === '|') { v.acc = {}; } i++; } v.bar++; continue; }
+      if (c === '(' && /\d/.test(line[i + 1] || '')) { v.tuplet = +line[i + 1]; v.tupletN = v.tuplet; i += 2; continue; }
+      if (c === '-') { v.tie = true; i++; continue; }
+      if (c === '>' || c === '<') { v.broken = c === '>' ? 1 : -1; i++; continue; }
+      if ('zxZ'.includes(c)) {
+        const [mult, j] = parseLen(line, i + 1); const barLen = out.timeSig.n / out.timeSig.d;
+        let dur = c === 'Z' ? mult * barLen * 4 : mult * L * 4; dur = applyMods(v, dur);
+        v.t += dur; v.lastNote = null; i = j; continue;
+      }
+      const chordBr = c === '[';
+      const m = line.slice(chordBr ? i + 1 : i).match(/^([_^=]{0,2})([A-Ga-g])([',]*)/);
+      if (m) {
+        // a note, or a bracketed chord of notes (all sounding, advancing by the first note's length)
+        let j = i, notes = [], first = null;
+        const readNote = k => {
+          const mm = line.slice(k).match(/^([_^=]{0,2})([A-Ga-g])([',]*)/); if (!mm) return null;
+          const letter = mm[2].toUpperCase(); let midi = 60 + PC[letter] + (mm[2] === mm[2].toLowerCase() ? 12 : 0);
+          for (const ch of mm[3]) midi += ch === "'" ? 12 : -12;
+          const keyId = mm[2] + mm[3];
+          let alt;
+          if (mm[1]) { alt = mm[1] === '^' ? 1 : mm[1] === '^^' ? 2 : mm[1] === '_' ? -1 : mm[1] === '__' ? -2 : 0; v.acc[keyId] = alt; }
+          else alt = v.acc[keyId] != null ? v.acc[keyId] : (sig[letter] || 0);
+          const [mult, kk] = parseLen(line, k + mm[0].length);
+          return { midi: midi + alt, mult, next: kk };
+        };
+        if (chordBr) { j = i + 1; while (j < line.length && line[j] !== ']') { const n = readNote(j); if (!n) { j++; continue; } notes.push(n); if (!first) first = n; j = n.next; } j++; const [m2, jj] = parseLen(line, j); if (first) first.mult *= m2; j = jj; }
+        else { const n = readNote(i); notes.push(n); first = n; j = n.next; }
+        let dur = applyMods(v, first.mult * L * 4);
+        if (v.tie && v.lastNote && notes.length === 1 && v.lastNote.m === first.midi) { v.lastNote.d += dur; }
+        else { const made = notes.map(n => ({ t: v.t, d: dur, m: n.midi, v: v.vel, bar: v.bar })); v.notes.push(...made); v.lastNote = made[0]; }
+        v.tie = false; v.t += dur; i = j; continue;
+      }
+      i++;
+    }
+  }
+  function applyMods(v, dur) {
+    if (v.tupletN > 0) { dur *= (v.tuplet === 3 ? 2 / 3 : v.tuplet === 2 ? 3 / 2 : (v.tuplet - 1) / v.tuplet); v.tupletN--; }
+    if (v.broken) { // a>b: lengthen the previous note by half and shorten this one; the previous length is already counted
+      const prev = v.lastNote; if (prev) { const k = v.broken > 0 ? 0.5 : -0.5; const adj = prev.d * k; prev.d += adj; v.t += adj; dur -= adj; }
+      v.broken = 0;
+    }
+    return dur;
+  }
+  const vs = out.order.map(id => out.voices[id]).filter(v => v.notes.length);
+  const melV = vs.find(v => /bird|melod/i.test(v.name)) || vs[0];
+  const bassV = vs.find(v => v !== melV && (/bass/i.test(v.name) || v.bassClef)) || vs.find(v => v !== melV);
+  out.mel = melV ? melV.notes : []; out.bass = bassV ? bassV.notes : [];
+  out.chordSyms = melV ? melV.chords : [];
+  out.beats = Math.max(0, ...vs.map(v => v.t));
+  return out;
+}
+function chordTones(sym) {
+  const m = sym.match(/^([A-G])([#b]?)(maj7|m7b5|m7|min7|maj|min|dim7|dim|aug|sus2|sus4|m|7|9|6)?/); if (!m) return null;
+  const root = ({ C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[m[1]] + (m[2] === '#' ? 1 : m[2] === 'b' ? -1 : 0) + 12) % 12;
+  const q = m[3] || '';
+  const iv = { '': [0, 4, 7], maj: [0, 4, 7], m: [0, 3, 7], min: [0, 3, 7], dim: [0, 3, 6], dim7: [0, 3, 6, 9], aug: [0, 4, 8], sus2: [0, 2, 7], sus4: [0, 5, 7], 7: [0, 4, 7, 10], 9: [0, 4, 7, 10, 14], 6: [0, 4, 7, 9], maj7: [0, 4, 7, 11], m7: [0, 3, 7, 10], min7: [0, 3, 7, 10], m7b5: [0, 3, 6, 10] }[q] || [0, 4, 7];
+  return { root, iv };
+}
+function scoreToR(ver) {
+  const p = parseABC(ver.abc);
+  const chords = [], harm = [];
+  p.chordSyms.forEach((c, i) => {
+    const ct = chordTones(c.sym); if (!ct) return;
+    const end = i + 1 < p.chordSyms.length ? p.chordSyms[i + 1].t : p.beats; if (end <= c.t) return;
+    chords.push({ t: c.t, d: end - c.t, ms: ct.iv.map(x => 48 + ((ct.root + x) % 12) + (x >= 12 ? 12 : 0)), v: 58 });
+    const rel = (ct.root - p.key.root + 12) % 12; harm.push({ t: c.t, deg: 0, tri: [rel, rel + ct.iv[1], rel + ct.iv[2]] });
+  });
+  return { mel: p.mel, chords, bass: p.bass, harm, beats: p.beats, tempo: clamp(p.tempo, 30, 240), key: p.key, title: ver.arr.title, timeSig: p.timeSig };
+}
+// Compare what the score composer says it did with what its melody actually contains.
+function checkDerivation(parsed, derivation, sources) {
+  const mel = parsed.mel, N = mel.length;
+  const ivs = s => s.slice(1).map((x, i) => x - s[i]);
+  const srcPitch = m => { let p = m.first; return m.toks.map(t => (p += t.iv)); };
+  const srcList = Object.entries(sources).map(([id, m]) => ({ id, m, p: srcPitch(m), du: m.toks.map(t => t.du) }));
+  // coverage: melody notes that belong to a 4-interval figure found in the material (transposed, inverted or reversed)
+  const grams = new Set();
+  for (const s of srcList) { const v = ivs(s.p); for (const form of [v, v.map(x => -x), [...v].reverse().map(x => -x)]) for (let i = 0; i + 4 <= form.length; i++) grams.add(form.slice(i, i + 4).join(',')); }
+  const mv = ivs(mel.map(n => n.m)); const covered = new Array(N).fill(false);
+  for (let i = 0; i + 4 <= mv.length; i++) if (grams.has(mv.slice(i, i + 4).join(','))) for (let k = i; k <= i + 4; k++) covered[k] = true;
+  const derivedPct = N ? Math.round(100 * covered.filter(Boolean).length / N) : 0;
+  // gems: is each one quoted exactly (same intervals, same rhythm up to one scale factor), and at its own pitch?
+  const gems = srcList.filter(s => s.id.startsWith('g')).map(s => {
+    const gi = ivs(s.p); let found = null;
+    for (let i = 0; i + s.p.length <= N && !found; i++) {
+      const seg = mel.slice(i, i + s.p.length);
+      if (ivs(seg.map(n => n.m)).join(',') !== gi.join(',')) continue;
+      const iois = seg.map((n, k) => k < seg.length - 1 ? seg[k + 1].t - n.t : n.d), k0 = iois[0] / s.du[0];
+      const rhythmOk = iois.slice(0, -1).every((x, k) => Math.abs(x / (s.du[k] * k0) - 1) < 0.2);
+      found = { bar: seg[0].bar, ownPitch: seg[0].m === s.p[0], rhythmOk };
+    }
+    return { id: s.id, status: !found ? 'missing' : found.rhythmOk ? (found.ownPitch ? 'exact' : 'exact, transposed') : 'pitches only', bar: found ? found.bar : null };
+  });
+  // each claimed section: how closely its melody matches the claimed source (allowing transposition)
+  const sections = (derivation || []).map(d => {
+    const m = String(d.bars || '').match(/(\d+)\s*-\s*(\d+)/) || String(d.bars || '').match(/(\d+)/);
+    const a = m ? +m[1] : 0, b = m ? +(m[2] || m[1]) : 0;
+    const seg = mel.filter(n => n.bar >= a && n.bar <= b);
+    const src = srcList.find(s => s.id === String(d.source));
+    let match = null;
+    if (src && seg.length >= 3) {
+      const sv = ivs(seg.map(n => n.m)); const forms = { as: ivs(src.p) }; forms.inverted = forms.as.map(x => -x); forms.reversed = [...forms.as].reverse().map(x => -x);
+      let best = 0, how = '';
+      for (const [k, f] of Object.entries(forms)) { if (!f.length) continue;
+        for (let len = 2; len <= f.length; len++) for (let i = 0; i + len <= f.length; i++) { const sub = f.slice(i, i + len).join(','); if ((',' + sv.join(',') + ',').includes(',' + sub + ',') && len > best) { best = len; how = k; } } }
+      match = { longest: best + 1, of: src.p.length, how };
+    }
+    return { bars: d.bars, source: d.source, treatment: d.treatment, notes: seg.length, match };
+  });
+  return { derivedPct, gems, sections, melodyNotes: N };
+}
+
 function romanDeg(rn) {
   const s = String(rn).replace(/[^ivIV]/g, '').toUpperCase();
   return Math.max(0, ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'].indexOf(s));
 }
 function triad(deg, key) { const sc = key.minor ? MIN : MAJ; return [0, 2, 4].map(k => sc[(deg + k) % 7] + 12 * Math.floor((deg + k) / 7)); }
 function renderComp(ver) {
+  if (ver.kind === 'score') return ver._r || (ver._r = scoreToR(ver));
+  return renderPlan(ver);
+}
+function renderPlan(ver) {
   const { arr, key } = ver; const mm = new Map(ver.motifs.map(m => [m.id, m])); const sc = key.minor ? MIN : MAJ;
   const mel = [], chords = [], bass = [], harm = []; let beat = 0;
   for (const sec of arr.sections) {
@@ -1511,14 +1707,14 @@ function renderComp(ver) {
     }
     beat += secBeats;
   }
-  return { mel, chords, bass, harm, beats: beat, tempo: arr.tempo, key, title: arr.title };
+  return { mel, chords, bass, harm, beats: beat, tempo: arr.tempo, key, title: arr.title, timeSig: { n: 4, d: 4 } };
 }
 function midiFile(r) {
   const PPQ = 480, vlq = n => { const b = [n & 0x7f]; while ((n >>= 7)) b.unshift((n & 0x7f) | 0x80); return b; };
   const ascii = s => Array.from(s).map(ch => ch.charCodeAt(0) & 0x7f);
   const track = (evs) => { evs.sort((a, b) => a.tick - b.tick || a.pri - b.pri); const out = []; let last = 0; for (const e of evs) { out.push(...vlq(e.tick - last), ...e.b); last = e.tick; } out.push(0, 0xff, 0x2f, 0); return [0x4d, 0x54, 0x72, 0x6b, (out.length >>> 24) & 255, (out.length >>> 16) & 255, (out.length >>> 8) & 255, out.length & 255, ...out]; };
   const us = Math.round(60000000 / r.tempo); const fifths = keyFifths(r.key);
-  const t0 = [{ tick: 0, pri: 0, b: [0xff, 0x03, ...vlq(r.title.length), ...ascii(r.title)] }, { tick: 0, pri: 0, b: [0xff, 0x51, 3, (us >> 16) & 255, (us >> 8) & 255, us & 255] }, { tick: 0, pri: 0, b: [0xff, 0x58, 4, 4, 2, 24, 8] }, { tick: 0, pri: 0, b: [0xff, 0x59, 2, fifths & 255, r.key.minor ? 1 : 0] }];
+  const t0 = [{ tick: 0, pri: 0, b: [0xff, 0x03, ...vlq(r.title.length), ...ascii(r.title)] }, { tick: 0, pri: 0, b: [0xff, 0x51, 3, (us >> 16) & 255, (us >> 8) & 255, us & 255] }, { tick: 0, pri: 0, b: [0xff, 0x58, 4, (r.timeSig || { n: 4 }).n, Math.round(Math.log2((r.timeSig || { d: 4 }).d)), 24, 8] }, { tick: 0, pri: 0, b: [0xff, 0x59, 2, fifths & 255, r.key.minor ? 1 : 0] }];
   const notesTrack = (name, ch, prog, list) => {
     const ev = [{ tick: 0, pri: 0, b: [0xff, 0x03, ...vlq(name.length), ...ascii(name)] }, { tick: 0, pri: 0, b: [0xc0 | ch, prog] }];
     for (const n of list) for (const m of (n.ms || [n.m])) {
@@ -1533,7 +1729,8 @@ function midiFile(r) {
 }
 function keyFifths(k) { const maj = k.minor ? (k.root + 3) % 12 : k.root; return { 0: 0, 7: 1, 2: 2, 9: 3, 4: 4, 11: 5, 6: 6, 1: -5, 8: -4, 3: -3, 10: -2, 5: -1 }[maj]; }
 function musicXML(r) {
-  const DIV = 4, MEAS = 16, total = Math.ceil(r.beats / 4) * MEAS, flats = keyUsesFlats(r.key);
+  const ts = r.timeSig || { n: 4, d: 4 }, barQ = ts.n * 4 / ts.d;
+  const DIV = 4, MEAS = Math.round(barQ * DIV), total = Math.ceil(r.beats / barQ) * MEAS, flats = keyUsesFlats(r.key);
   const items = []; let cur = 0;
   for (const n of r.mel) { const s = Math.round(n.t * DIV), d = Math.max(1, Math.round(n.d * DIV)); if (s < cur) continue; if (s > cur) items.push({ s: cur, d: s - cur, m: null }); items.push({ s, d, m: n.m }); cur = s + d; }
   if (cur < total) items.push({ s: cur, d: total - cur, m: null });
@@ -1545,13 +1742,13 @@ function musicXML(r) {
     parts.forEach((p, i) => measures[p.mIdx] && measures[p.mIdx].push({ d: p.d, m: it.m, tieStart: it.m != null && i < parts.length - 1, tieStop: it.m != null && i > 0 }));
   }
   const kindOf = tri => { const a = tri[1] - tri[0], b = tri[2] - tri[0]; return b === 6 ? 'diminished' : (a === 3 ? 'minor' : 'major'); };
-  const harmAt = new Map(r.harm.map(h => [Math.round(h.t / 4), h]));
+  const harmAt = new Map(r.harm.map(h => [Math.round(h.t / barQ), h]));
   const pitchXML = m => { const name = (flats ? FLATS : SHARPS)[((m % 12) + 12) % 12]; const alter = name.length > 1 ? (name[1] === '#' ? 1 : -1) : 0; return `<pitch><step>${name[0]}</step>${alter ? `<alter>${alter}</alter>` : ''}<octave>${Math.floor(m / 12) - 1}</octave></pitch>`; };
   const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
   let body = '';
   measures.forEach((ms, i) => {
     body += `<measure number="${i + 1}">`;
-    if (i === 0) body += `<attributes><divisions>${DIV}</divisions><key><fifths>${keyFifths(r.key)}</fifths><mode>${r.key.minor ? 'minor' : 'major'}</mode></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes><direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${r.tempo}</per-minute></metronome></direction-type><sound tempo="${r.tempo}"/></direction>`;
+    if (i === 0) body += `<attributes><divisions>${DIV}</divisions><key><fifths>${keyFifths(r.key)}</fifths><mode>${r.key.minor ? 'minor' : 'major'}</mode></key><time><beats>${ts.n}</beats><beat-type>${ts.d}</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes><direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${r.tempo}</per-minute></metronome></direction-type><sound tempo="${r.tempo}"/></direction>`;
     const h = harmAt.get(i);
     if (h) { const rootPc = (r.key.root + h.tri[0]) % 12; const nm = (flats ? FLATS : SHARPS)[rootPc]; body += `<harmony><root><root-step>${nm[0]}</root-step>${nm.length > 1 ? `<root-alter>${nm[1] === '#' ? 1 : -1}</root-alter>` : ''}</root><kind>${kindOf(h.tri)}</kind></harmony>`; }
     for (const n of ms) {
@@ -1693,6 +1890,7 @@ const P = {
       $('#bAudition').textContent = 'Stop'; O.playBuffer(buf, () => { $('#bAudition').textContent = 'Audition'; });
     };
     $('#bMidi').onclick = () => { const v = this.version(); if (!v) return; const r = renderComp(v); download(new Blob([midiFile(r)], { type: 'audio/midi' }), slug(r.title) + '.mid'); };
+    $('#bAbc').onclick = () => { const v = this.version(); if (!v) return; if (v.kind !== 'score') return log('ABC is only available for written scores', 'err'); download(new Blob([v.abc], { type: 'text/plain' }), slug(v.arr.title) + '.abc'); };
     $('#bXml').onclick = () => { const v = this.version(); if (!v) return; const r = renderComp(v); download(new Blob([musicXML(r)], { type: 'application/vnd.recordare.musicxml+xml' }), slug(r.title) + '.musicxml'); };
     $('#bWav').onclick = async () => { const v = this.version(); if (!v) return; const r = renderComp(v); download(wavBlob(await renderGuide(r, false)), slug(r.title) + '-guide.wav'); };
     $('#bWavBird').onclick = async () => {
@@ -1798,12 +1996,22 @@ const P = {
   },
   renderComp() {
     const vs = ST.comp.versions, sel = $('#verSel');
-    sel.innerHTML = vs.map((v, i) => `<option value="${i}">${i + 1}. ${new Date(v.t).toLocaleString('en-GB')} — ${v.arr.title.replace(/</g, '&lt;')}</option>`).join('');
+    sel.innerHTML = vs.map((v, i) => `<option value="${i}">${i + 1}. ${v.kind === 'score' ? '[score]' : '[plan]'} ${new Date(v.t).toLocaleString('en-GB')} — ${v.arr.title.replace(/</g, '&lt;')}</option>`).join('');
     if (!vs.length) { $('#comp').innerHTML = '<div class="hint">no composition yet</div>'; return; }
     const i = this.selVer >= 0 && this.selVer < vs.length ? this.selVer : vs.length - 1; sel.value = i;
     const v = vs[i], a = v.arr, r = renderComp(v), mins = r.beats * 60 / r.tempo / 60;
     const esc = s => String(s).replace(/</g, '&lt;');
-    $('#comp').innerHTML = `<p><b>${esc(a.title)}</b><br>${keyName(v.key)} · ♩=${a.tempo} · ${mins.toFixed(1)} min · ${esc(v.source)} · plasticity ${(v.plasticity || 0).toFixed(2)}</p>` +
+    if (v.kind === 'score') {
+      const rp = v.report || { gems: [], sections: [], derivedPct: 0 };
+      $('#comp').innerHTML = `<p><b>${esc(a.title)}</b> <span class="hint">[written score]</span><br>${keyName(r.key)} · ${r.timeSig.n}/${r.timeSig.d} · ♩=${r.tempo} · ${mins.toFixed(1)} min · ${esc(v.source)} · plasticity ${(v.plasticity || 0).toFixed(2)}</p>` +
+        `<p>${rp.derivedPct}% of ${rp.melodyNotes} melody notes belong to five-note figures found in the visitors' material (as heard, transposed, inverted or reversed).</p>` +
+        (rp.gems.length ? `<div class="hint">gems: ${rp.gems.map(g => `${g.id} ${g.status}${g.bar ? ' (bar ' + g.bar + ')' : ''}`).join(' · ')}</div>` : '') +
+        (v.derivation || []).map((d, k) => { const c = rp.sections[k] && rp.sections[k].match; return `<div class="sec">bars ${esc(d.bars)} — ${esc(d.source)} · ${esc(d.treatment)}${c ? ` · matched ${c.longest} of ${c.of} notes${c.how && c.how !== 'as' ? ' ' + c.how : ''}` : ''}${d.note ? '<br><span class="hint">' + esc(d.note) + '</span>' : ''}</div>`; }).join('') +
+        (a.thought ? `<p><i>“${esc(a.thought)}”</i></p>` : '') + (a.rationale ? `<p class="hint">${esc(a.rationale)}</p>` : '') +
+        `<details><summary>ABC</summary><pre style="white-space:pre-wrap">${esc(v.abc)}</pre></details>`;
+      return;
+    }
+    $('#comp').innerHTML = `<p><b>${esc(a.title)}</b> <span class="hint">[plan]</span><br>${keyName(v.key)} · ♩=${a.tempo} · ${mins.toFixed(1)} min · ${esc(v.source)} · plasticity ${(v.plasticity || 0).toFixed(2)}</p>` +
       a.sections.map(s => `<div class="sec">${esc(s.name)} — #${s.motif}, ${s.bars} bars, ${s.transform}${s.transpose ? ', ' + (s.transpose > 0 ? '+' : '') + s.transpose : ''}, ${s.dynamics}, ${s.texture} · ${s.harmony.map(esc).join(' ')}</div>`).join('') +
       (a.thought ? `<p><i>“${esc(a.thought)}”</i></p>` : '') + (a.rationale ? `<p class="hint">${esc(a.rationale)}</p>` : '');
   }

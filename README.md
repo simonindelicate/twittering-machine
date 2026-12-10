@@ -107,13 +107,25 @@ filtered replays of the sounds it has kept — one thing at a time, and only whe
 for a few seconds. If someone starts making music while it sings, it stops.
 
 **Composing.** Every hour, if something new has been learned since the last arrangement (or at once on
-*Arrange now*), the gems, the strongest twelve phrases in ABC notation, the room's key, the state of the
-run and the previous version are sent to a language model (OpenAI or Anthropic), which
-returns an arrangement: sections built on particular phrases, with transformations, harmony, dynamics
-and texture, plus a short thought in the bird's voice that fades in over the painting. Without a key,
-a rule-based arranger is used. Each version can be auditioned and exported as MIDI, MusicXML, a guide
+*Arrange now*), two composers work from the same material — the gems and the strongest twelve phrases,
+in ABC notation — and each produces its own version:
+
+- The **plan composer** returns an arrangement: sections built on particular phrases, with
+  transformations, harmony, dynamics and texture. The bird's renderer turns that plan into music by its
+  own fixed rules (repeating each phrase to fill its bars, one chord per bar). Without a model, a
+  rule-based plan is used. Its music has the renderer's character: loops, ostinati, stock progressions.
+- The **score composer** writes the music itself: a complete two-voice score in ABC (melody with chord
+  symbols and dynamics, and a bass line), with a derivation saying where each passage comes from — which
+  gem or phrase, and what was done to it — or that it is the bird's own. The bird checks the claim: it
+  reports what share of the melody is made of five-note figures found in the visitors' material
+  (as heard, transposed, inverted or reversed), whether each gem is quoted exactly and at its own pitch,
+  and how much of each claimed source each passage really contains.
+
+Every gem must be quoted intact in both. Each version comes with a thought in the bird's voice that
+fades in over the painting, and can be auditioned and exported as MIDI, MusicXML, ABC (scores), a guide
 WAV, a melody-only WAV, or a *Bird WAV*: the composition sung in the bird's own voice, optionally over
-the drone and with fragments of the session's kept sounds.
+the drone and with fragments of the session's kept sounds. Choose plan, score or both in the panel; each
+composer has its own reasoning-effort setting.
 
 ## Repository layout
 
