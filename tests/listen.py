@@ -28,7 +28,7 @@ async def main(wav, seconds):
         await pg.click('#wake')
         await pg.wait_for_timeout(int(seconds * 1000))
         lines = await pg.evaluate("() => LOG.slice().reverse().map(l => l.t + '  ' + l.msg)")
-        print('\n'.join(l for l in lines if any(k in l for k in ('event:', 'learned', 'recognised', 'sang back', 'stopped', 'kept a sound'))))
+        print('\n'.join(l for l in lines if os.environ.get('ALL') or any(k in l for k in ('event:', 'learned', 'recognised', 'sang back', 'stopped', 'kept a sound', 'continuous', 'caught'))))
         if errors: print('PAGE ERRORS:', *errors, sep='\n  ')
         await br.close()
 

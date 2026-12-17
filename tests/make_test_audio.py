@@ -4,6 +4,8 @@
   sung.wav       sung tune with a repeated note; a long line with a rest; a melody over a chord pad; tune 1 transposed
   wobbly.wav     badly sung: every note off-key, wide vibrato, scoops, drift, strong overtones
   minor.wav      minor melodies whose minor key only shows late, with raised sevenths; then a major tune
+  baroque.wav    continuous accompanied music with no gaps: a soprano line over a recorder a third below and a
+                 walking bass, ritornello A B A C A, with a trill; the soprano is the melody to recover
 
 Requires numpy.
 """
@@ -102,5 +104,54 @@ def minor():
     write('minor.wav', x)
 
 
+# soprano lines for baroque(), as (midi, eighths); 'tr' is a trill on the note (alternating with the step above)
+BAROQUE = {
+    'A': [(71, 2), (74, 2), (79, 3), (78, 1), (76, 2), (74, 2), (72, 2), (71, 2),
+          (69, 2), (71, 1), (72, 1), (74, 2), (72, 1), (71, 1), (69, 2, 'tr'), (67, 6)],
+    'B': [(74, 1), (76, 1), (78, 2), (81, 2), (78, 2), (79, 2), (76, 2), (74, 4),
+          (76, 1), (78, 1), (79, 2), (83, 2), (81, 1), (79, 1), (78, 2), (76, 2), (74, 4)],
+    'C': [(72, 2), (76, 2), (79, 2), (76, 2), (74, 2), (78, 2), (81, 2), (78, 2),
+          (79, 1), (81, 1), (83, 2), (81, 1), (79, 1), (78, 2), (79, 4), (74, 4)],
+}
+BAROQUE_FORM = 'ABACA'
+BAROQUE_BASS = {'A': [43, 48, 50, 43], 'B': [50, 43, 45, 50], 'C': [48, 50, 43, 50]}
+
+
+def baroque():
+    """Continuous, legato, accompanied: no silence anywhere between the first note and the last."""
+    rng = np.random.default_rng(7); e8 = 0.25
+    total = sum(sum(n[1] for n in BAROQUE[k]) for k in BAROQUE_FORM) * e8
+    x = np.random.randn(int(SR * (total + 5))) * 0.002
+    G = [0, 2, 4, 5, 7, 9, 11]
+    def below_third(m):  # diatonic third below in G major
+        pcs = [(p + 7) % 12 for p in G]
+        for d in (3, 4):
+            if (m - d) % 12 in pcs: return m - d
+        return m - 3
+    def voice(t0, line, amp, harm, vib, legato=0.02):
+        t = t0
+        for n in line:
+            m, d = n[0], n[1]; dur = d * e8; nn = int(SR * dur); tt = np.arange(nn) / SR
+            if len(n) > 2:  # trill: alternate with the step above every 1/16 of a beat, end on the main note
+                k = (np.floor(tt / (e8 / 4)).astype(int) % 2 == 0) & (tt < dur * 0.75)
+                mid = m + 2 * k.astype(float)
+            else:
+                mid = m + vib * np.sin(2 * np.pi * 5.3 * tt + rng.uniform(0, 6)) * np.minimum(1, tt / 0.2)
+            ph = 2 * np.pi * np.cumsum(440 * 2 ** ((mid - 69) / 12)) / SR
+            sig = sum(a * np.sin((h + 1) * ph) for h, a in enumerate(harm))
+            env = np.minimum(1, np.minimum(tt / 0.02, (tt[-1] - tt + legato) / 0.04))
+            i = int(t * SR); x[i:i + nn] += amp * sig * env / sum(harm)
+            t += dur
+    t = 2.0
+    for k in BAROQUE_FORM:
+        line = BAROQUE[k]; ln = sum(n[1] for n in line) * e8
+        voice(t, line, 0.22, [1, 0.6, 0.3, 0.15], 0.25)                                    # soprano
+        voice(t, [(below_third(n[0]), n[1]) for n in line], 0.13, [1, 0.12, 0.2], 0.05)     # recorder
+        bass = [(b + o, 2) for b in BAROQUE_BASS[k] for o in (0, 7, 12, 7)]                # walking quarters
+        voice(t, bass[:int(ln / (2 * e8))], 0.16, [1, 0.8, 0.5, 0.3], 0.0)
+        t += ln
+    write('baroque.wav', x)
+
+
 if __name__ == '__main__':
-    whistles(); sung(); wobbly(); minor()
+    whistles(); sung(); wobbly(); minor(); baroque()

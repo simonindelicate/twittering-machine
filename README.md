@@ -76,6 +76,20 @@ cheaper where a note is audibly re-sung, and notes outside the phrase's key cost
 key is chosen by trying all twelve over the whole phrase. Vibrato, scoops, drift and octave errors cost
 more to follow than to ignore, so they disappear; out-of-key notes the voice really sings survive.
 
+**Continuous music.** A record, a busker or someone noodling on the guitar never leaves the second of
+quiet that ends a phrase. After ten seconds of unbroken music (*Long listening* in the panel) the bird
+stops waiting for gaps and listens at length, for up to ten minutes. It follows the top line of the
+texture: every peak of the harmonic-product spectrum strong enough to be a voice is a candidate, any that
+is only an overtone of a louder lower note is dropped, and the highest that remains is the melody, so a
+soprano is followed over recorders and continuo rather than whichever is loudest at the moment. Octaves
+are not folded, because here an octave change is real. Every twenty seconds it turns what it has heard
+into notes and keeps a few seconds of the sound itself. When the music stops it reduces trills and
+mordents to the notes they decorate, then cuts the whole stream into phrases at rests and long notes,
+and at the edges of anything that comes back: a passage heard twice (at any transposition) is cut the
+same way each time, so a refrain or ritornello is recognised as one phrase and reinforced by every
+return. It then sings back the phrase that came back most often, or the most musical, and learns the
+rest. A continuous line of sixteen seconds or less is still echoed whole.
+
 **Replying.** Every melody it hears is sung straight back at its own pitch names and timing, lifted
 into the bird's whistling register — then it is learned.
 
@@ -165,4 +179,6 @@ python tests/listen.py tests/audio/minor.wav
 ```
 
 `listen.py` needs Python Playwright and Chrome; it prints each event with the notes the bird took from
-it. The expected melodies are noted beside each phrase in `make_test_audio.py`.
+it. The expected melodies are noted beside each phrase in `make_test_audio.py`; `baroque.wav` is
+continuous accompanied music (soprano, recorder a third below, walking bass, ritornello form) for testing
+long listening, and its soprano line is in `BAROQUE`. Set `ALL=1` to print the whole log.

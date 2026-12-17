@@ -71,6 +71,8 @@ body.idle,body.idle *{cursor:none}
   <div class="hint">Simplicity is the cost of changing note: higher values ignore more wobble and give fewer, steadier notes; lower values follow quick runs more closely. 10 suits untrained singing; try 5–6 for clean whistling or instruments. Out-of-key cost is how reluctantly it accepts notes outside the key it judges the phrase to be in: 0 means fully chromatic, higher pulls more towards the key.</div>
   <label>Find melody in accompanied sound<input type="checkbox" data-k="predominantPitch"></label>
   <label>Phrase ends after (s of quiet)<input type="number" step="0.1" data-k="phraseEndSec"></label>
+  <label>Long listening for continuous music<input type="checkbox" data-k="contMode"></label>
+  <label>…after (s of unbroken music)<input type="number" step="1" data-k="contAfterSec"></label>
   <label>Split at rests longer than (s)<input type="number" step="0.1" data-k="splitRestSec"></label>
   <div class="hint">Everything between two silences of "phrase ends after" length is one phrase, up to 24 notes. Longer performances are divided at their longest rest.</div>
   <label>Sing back what it hears first<input type="checkbox" data-k="echoFirst"></label>

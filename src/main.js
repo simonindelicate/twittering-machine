@@ -26,7 +26,7 @@ const DEFAULTS = {
   threshold: 2.0, hysteresis: 0.55, habituationSec: 12, minLevelDb: -58,
   speechMode: 'granulate', keepMelodicAudio: true, maxSamples: 200,
   runDays: 14, plasticityStart: 1.0, plasticityFloor: 0.05, plasticityOverride: -1,
-  pitchConfidence: 0.72, showDiag: false, waitAfterMusic: 2.5, composers: 'both', scoreEffort: 'medium', scoreModel: 'gpt-6.1-sol', gemsOn: true, gemNominate: 0.6, gemPush: 0.85, judgeBlind: true, maxGems: 12, gemEveryMin: 3, judgeModel: '', judgeEffort: 'high', composerEffort: 'low', allowKnownGems: true, composerServer: 'off', serverUrl: '/api/compose', musicalityBoost: 1, melodySimplicity: 10, outOfKeyCost: 0.35, minNoteSec: 0.09, phraseEndSec: 1.0, splitRestSec: 1.5, echoFirst: true, replyDelay: 0.5, interruptible: true, predominantPitch: true,
+  pitchConfidence: 0.72, showDiag: false, waitAfterMusic: 2.5, composers: 'both', scoreEffort: 'medium', scoreModel: 'gpt-6.1-sol', gemsOn: true, gemNominate: 0.6, gemPush: 0.85, judgeBlind: true, maxGems: 12, gemEveryMin: 3, judgeModel: '', judgeEffort: 'high', composerEffort: 'low', allowKnownGems: true, composerServer: 'off', serverUrl: '/api/compose', musicalityBoost: 1, melodySimplicity: 10, outOfKeyCost: 0.35, minNoteSec: 0.09, phraseEndSec: 1.0, splitRestSec: 1.5, contMode: true, contAfterSec: 10, contMaxSec: 600, echoFirst: true, replyDelay: 0.5, interruptible: true, predominantPitch: true,
   mergeDist: 0.25, decayPerHour: 0.97, settingsVersion: 3,
   masterVol: 0.8, bedVol: 0.22, voiceVol: 0.6, samplesVol: 0.45, density: 0.5,
   exportDrone: true, exportBass: true, exportSamples: true, presenceMode: 'off', camera: false, glitch: 0.6, showThoughts: true, autostart: false
@@ -443,6 +443,8 @@ function analyse(win) {
   let p = db > S.minLevelDb - 6 ? yin(win, A.sr) : { hz: 0, clar: 0 };
   A.an.getFloatFrequencyData(A.fbuf);
   if (p.clar < S.pitchConfidence && S.predominantPitch && db > A.nf + 10) { const q = predominant(); if (q) p = q; }
+  // the top line of whatever is sounding, for continuous accompanied music (see predominantTop)
+  const top = S.contMode && db > A.nf + 10 ? predominantTop() : 0;
   const shape = new Float32Array(NB); let mean = 0;
   for (let b = 0; b < NB; b++) {
     let acc = 0, n = 0; for (let k = A.bandBins[b]; k < A.bandBins[b + 1] && k < A.fbuf.length; k++) { acc += Math.pow(10, A.fbuf[k] / 10); n++; }
@@ -479,18 +481,38 @@ function analyse(win) {
   const thr = S.threshold, lo = thr * S.hysteresis;
   if (A.state === 'idle' && A.sal > thr) {
     A.state = 'active'; A.quiet = 0;
-    A.ev = { start: A.pos - A.win - Math.floor(0.25 * A.sr), frames: [], labels: {}, fp: new Float32Array(NB), nfp: 0 };
+    A.ev = { start: A.pos - A.win - Math.floor(0.25 * A.sr), frames: [], labels: {}, fp: new Float32Array(NB), nfp: 0, cfp: new Float32Array(NB), ncfp: 0, nframes: 0, nmusic: 0 };
     V.attend();
   }
   if (A.state === 'active') {
     const ev = A.ev;
-    ev.frames.push({ hz: p.hz, clar: p.clar, db, self, hps: !!p.hps, t: (A.pos - ev.start) / A.sr });
-    if (!self) { for (let b = 0; b < NB; b++) ev.fp[b] += shape[b]; ev.nfp++; }
+    ev.frames.push({ hz: p.hz, clar: p.clar, db, self, hps: !!p.hps, top, t: (A.pos - ev.start) / A.sr });
+    if (!self) { for (let b = 0; b < NB; b++) { ev.fp[b] += shape[b]; ev.cfp[b] += shape[b]; } ev.nfp++; ev.ncfp++; }
     if (A.yamLabel) ev.labels[A.yamLabel] = (ev.labels[A.yamLabel] || 0) + 1;
     if (O.playingSamples > 0 || O.audition) ev.overlap = (ev.overlap || 0) + 1;
     A.quiet = A.sal < lo ? A.quiet + 1 : 0;
     const dur = (A.pos - ev.start) / A.sr;
-    if (A.quiet * A.hop / A.sr > S.phraseEndSec || dur > 28) {
+    const musicNow = !self && db > A.nf + 8 && (top > 0 || voiced);
+    ev.nframes++; if (musicNow) ev.nmusic++;
+    // Continuous music (a record, a busker, someone noodling on the guitar) never leaves the second of quiet
+    // that ends a phrase. After a while of unbroken music the bird stops waiting for gaps and listens at
+    // length: it follows the top line, cuts phrases at musical boundaries and repeats, and when the music
+    // finally stops it sings back what it caught. Short punctuated phrases never get here.
+    if (!ev.cont && S.contMode && dur > S.contAfterSec && ev.nmusic > ev.nframes * 0.6) {
+      ev.cont = true; ev.notes = []; ev.silent = 0;
+      log('continuous music — listening at length; it will sing back what it caught when the music stops');
+      A.lastVerdict = 'listening to continuous music…'; A.lastVerdictT = Date.now();
+    }
+    if (ev.cont) {
+      ev.silent = musicNow ? 0 : ev.silent + 1;
+      const fps = A.sr / A.hop;
+      if (ev.frames.length > 20 * fps) contChunk(ev, false);
+      if (ev.silent / fps > Math.max(1.2, S.phraseEndSec) || dur > S.contMaxSec) {
+        ev.end = A.pos - Math.floor(ev.silent * A.hop * 0.8);
+        A.state = 'idle'; A.ev = null;
+        finishContinuous(ev);
+      }
+    } else if (A.quiet * A.hop / A.sr > S.phraseEndSec || dur > 28) {
       ev.end = A.pos - Math.floor(A.quiet * A.hop * 0.8);
       A.state = 'idle'; A.ev = null;
       finishEvent(ev);
@@ -523,6 +545,30 @@ function predominant() {
   if (prom < 28) return null;
   const a = f[bk - 1], b = f[bk], c = f[bk + 1], den = a - 2 * b + c, sh = den ? clamp(0.5 * (a - c) / den, -0.5, 0.5) : 0;
   return { hz: (bk + sh) * binHz, clar: S.pitchConfidence, hps: true };
+}
+// The highest clear voice in an accompanied texture (soprano over recorders over continuo, a tune over
+// strummed chords). Every peak of the harmonic-product spectrum strong enough to be a real line is a
+// candidate; a candidate that is just an overtone of a stronger lower one is discarded; of the rest the
+// highest wins. Returns Hz, or 0.
+function predominantTop() {
+  const f = A.f2, N = f.length, binHz = A.sr / 2 / N; A.an2.getFloatFrequencyData(f);
+  const lo = Math.ceil(70 / binHz), hi = Math.min(Math.floor(1700 / binHz), Math.floor((N - 2) / 3));
+  const v = A.topV && A.topV.length === hi + 2 ? A.topV : (A.topV = new Float32Array(hi + 2));
+  let best = -1e9, peak = -1e9;
+  for (let k = lo; k <= hi; k++) {
+    v[k] = f[k] + 0.8 * Math.max(f[2 * k - 1], f[2 * k], f[2 * k + 1]) + 0.6 * Math.max(f[3 * k - 1], f[3 * k], f[3 * k + 1]);
+    if (v[k] > best) best = v[k]; if (f[k] > peak) peak = f[k];
+  }
+  const band = Array.from(f.subarray(lo, Math.min(N, Math.floor(4000 / binHz)))).sort((a, b) => a - b), med = band[band.length >> 1];
+  const cand = [];
+  for (let k = lo + 1; k < hi; k++) if (v[k] >= v[k - 1] && v[k] > v[k + 1] && v[k] >= best - 14 && f[k] >= peak - 20 && f[k] - med >= 24) cand.push(k);
+  if (!cand.length) return 0;
+  // (a melody note often sits on an overtone of the bass; it is kept when it is louder than the bass note itself)
+  const real = cand.filter(k => !cand.some(j => j < k && v[j] > v[k] - 3 && f[k] < f[j] + 1 && [2, 3, 4, 5, 6].some(h => Math.abs(k / j - h) < 0.035 * h)));
+  let k = 0; for (const c of real) if (c * binHz >= 150 && c > k) k = c;
+  if (!k) return 0;
+  const a = f[k - 1], b = f[k], c = f[k + 1], den = a - 2 * b + c, sh = den ? clamp(0.5 * (a - c) / den, -0.5, 0.5) : 0;
+  return (k + sh) * binHz;
 }
 function classPrior() {
   if (!A.yamTop.length) return 1;
@@ -602,7 +648,9 @@ function cleanPitchTrack(frames) {
     if (ctx.length < 3) continue; const med = median(ctx);
     for (const o of [12, -12, 19, -19, 24, -24]) if (Math.abs(m[i] - o - med) < 0.8 && Math.abs(m[i] - med) > 6) { m[i] -= o; break; }
   }
-  return m.map((x, i) => { if (x == null) return null; const w = [m[i - 1], x, m[i + 1]].filter(v => v != null); return median(w); });
+  // (a frame with only one voiced neighbour keeps its own value: the median of two is their average, which
+  // invents an in-between note wherever a dropout sits next to a change of note)
+  return m.map((x, i) => { if (x == null) return null; const w = [m[i - 1], x, m[i + 1]].filter(v => v != null); return w.length === 3 ? median(w) : x; });
 }
 function keyFromHist(h) {
   const tot = h.reduce((a, b) => a + b, 0); if (tot <= 0) return null;
@@ -617,7 +665,7 @@ function keyFromHist(h) {
 // Turn a wobbly pitch track into the simplest plausible melody. We are not transcribing: we look for
 // the fewest in-key notes that explain the pitch curve, where every change of note and every leap costs
 // something. Vibrato, scoops, drift and octave errors cost less to ignore than to follow, so they vanish.
-function segmentNotes(frames, hop) {
+function segmentNotes(frames, hop, opts = {}) {
   const n = frames.length;
   // average over roughly one vibrato cycle (~190 ms), within each continuous stretch of voice, so the
   // track follows the centre of the note rather than the swing of the vibrato
@@ -627,8 +675,11 @@ function segmentNotes(frames, hop) {
   const rawc = cleanPitchTrack(frames), W = 4;
   const raw = rawc.map((m, i) => {
     if (m == null) return null; let s = 0, c = 0;
-    for (let k = i; k >= Math.max(0, i - W) && rawc[k] != null; k--) { s += rawc[k]; c++; if (onset[k] > 0.5) break; }
-    for (let k = i + 1; k <= Math.min(n - 1, i + W) && rawc[k] != null && onset[k] <= 0.5; k++) { s += rawc[k]; c++; }
+    // (and, in continuous music, not across a clear change of note: legato playing has no attack to stop at,
+    // and averaging across a leap would invent the notes in between)
+    const near = k => !opts.noFold || Math.abs(rawc[k] - m) < 1.5;
+    for (let k = i; k >= Math.max(0, i - W) && rawc[k] != null && near(k); k--) { s += rawc[k]; c++; if (onset[k] > 0.5) break; }
+    for (let k = i + 1; k <= Math.min(n - 1, i + W) && rawc[k] != null && onset[k] <= 0.5 && near(k); k++) { s += rawc[k]; c++; }
     return s / c;
   });
   // how settled the pitch is at each moment: scoops, slides and the onset of each note move fast and say
@@ -640,7 +691,7 @@ function segmentNotes(frames, hop) {
   // fold everything into one register around the phrase's centre: no octave leaps from octave errors
   const centre = median(voiced);
   const fold = m => { while (m - centre > 8) m -= 12; while (centre - m > 8) m += 12; return m; };
-  const fm = mt.map((m, i) => m == null ? null : frames[i].hps ? m : fold(m)); // accompaniment-derived pitches keep their register so they can be told apart
+  const fm = mt.map((m, i) => m == null ? null : (frames[i].hps || opts.noFold) ? m : fold(m)); // continuous music keeps its register: its octave changes are real // accompaniment-derived pitches keep their register so they can be told apart
   // the singer's own tuning, removed before choosing notes
   let sx = 0, sy = 0; fm.forEach((m, i) => { if (m == null) return; const fr = m - Math.round(m); sx += wt[i] * Math.cos(fr * 2 * Math.PI); sy += wt[i] * Math.sin(fr * 2 * Math.PI); });
   const off = Math.atan2(sy, sx) / (2 * Math.PI);
@@ -779,6 +830,117 @@ function finishEvent(ev) {
   const learn = () => learnEvent(ev, { dur, label, speech, fp, notes, phrases, pcm, echoed: echo });
   if (echo) { O.queueEcho(sung, learn); A.lastVerdict = `heard ${notes.length} notes — singing them back`; A.lastVerdictT = Date.now(); }
   else learn();
+}
+// ---- continuous music ----
+const evLabel = ev => { let label = '', best = 0; for (const [k, v] of Object.entries(ev.labels)) if (v > best) { best = v; label = k; } return label; };
+// turn the frames gathered so far into notes along the top line, and keep a few seconds of the sound itself
+function contChunk(ev, final) {
+  const fr = ev.frames; if (!fr.length) return;
+  let cut = fr.length;
+  if (!final) { // cut where it is quietest in the last three seconds, ideally between notes
+    const fps = A.sr / A.hop; let bv = Infinity;
+    for (let i = Math.max(1, fr.length - Math.round(3 * fps)); i < fr.length; i++) { const x = fr[i].db + (fr[i].top || fr[i].clar >= S.pitchConfidence ? 12 : 0); if (x < bv) { bv = x; cut = i; } }
+  }
+  const part = fr.slice(0, cut);
+  // only the top line counts: a frame with no clear top voice is a gap, never a fallback to whatever else was loudest
+  const asTop = part.map(f => f.top ? { ...f, hz: f.top, clar: Math.max(f.clar, S.pitchConfidence), hps: false } : { ...f, hz: 0, clar: 0, hps: false });
+  const notes = segmentNotes(asTop, A.hop / A.sr, { noFold: true });
+  ev.notes.push(...notes);
+  if (notes.length >= 3) {
+    const t0 = notes[0].t, pcm = readRing(ev.start + Math.round(t0 * A.sr), Math.round(Math.min(6, part[part.length - 1].t - t0) * A.sr));
+    const fp = ev.cfp.map(x => x / Math.max(1, ev.ncfp));
+    if (pcm.length > A.sr) storeSample(pcm, { label: evLabel(ev), speech: false, fp, melodic: true });
+  }
+  ev.cfp.fill(0); ev.ncfp = 0;
+  ev.frames = fr.slice(cut);
+}
+// trills and mordents are decoration: the tune is the note they decorate
+function reduceOrnaments(notes) {
+  const pq = n => n.q ?? Math.round(n.midi), out = [];
+  const ioi = (a, i) => i < a.length - 1 ? a[i + 1].t - a[i].t : a[i].dur;
+  for (let i = 0; i < notes.length;) {
+    let j = i + 1;
+    while (j < notes.length && ioi(notes, j - 1) < 0.16 && Math.abs(pq(notes[j]) - pq(notes[j - 1])) <= 2 && pq(notes[j]) !== pq(notes[j - 1]) && (j - i < 2 || pq(notes[j]) === pq(notes[j - 2]))) j++;
+    if (j - i >= 3) { // a trill: one note, on the lower of its two pitches, lasting the whole run
+      const lowN = pq(notes[i]) < pq(notes[i + 1]) ? notes[i] : notes[i + 1], last = notes[j - 1];
+      out.push({ ...lowN, t: notes[i].t, dur: last.t + last.dur - notes[i].t }); i = j; continue;
+    }
+    out.push(notes[i]); i++;
+  }
+  // a single quick neighbour note between two of the same pitch (a mordent) goes
+  for (let k = out.length - 2; k >= 1; k--) {
+    const a = out[k - 1], x = out[k], b = out[k + 1];
+    if (pq(a) === pq(b) && Math.abs(pq(x) - pq(a)) <= 2 && b.t - x.t < 0.11) { a.dur = b.t + b.dur - a.t; out.splice(k, 2); }
+  }
+  return out;
+}
+// Cut a long unbroken stream of notes into phrases. Phrases end at rests and long notes, and a passage
+// that comes back (a refrain, a ritornello) is cut the same way every time it appears, so its returns are
+// recognised as the same phrase and reinforce it.
+function splitContinuous(notes) {
+  const N = notes.length; if (N < 5) return N >= 3 ? [notes] : [];
+  const p = notes.map(n => n.q ?? Math.round(n.midi)), iv = p.slice(1).map((x, i) => x - p[i]);
+  const ioi = notes.map((n, i) => i < N - 1 ? notes[i + 1].t - n.t : n.dur), medIoi = median(ioi.slice(0, -1)) || 0.25;
+  const dq = ioi.map(x => qdur(x / medIoi));
+  const B = new Float64Array(N); // B[i]: strength of a boundary after note i
+  for (let i = 0; i < N - 1; i++) {
+    const gap = notes[i + 1].t - (notes[i].t + notes[i].dur);
+    B[i] = clamp(gap / 0.3, 0, 1) + 0.8 * clamp((ioi[i] / medIoi - 1.4) / 1.6, 0, 1);
+  }
+  // repeats: the same run of intervals and rhythms (at any transposition) starting in two places
+  const K = 5, key = i => iv.slice(i, i + K).join(',') + '|' + dq.slice(i, i + K).join(',');
+  const at = {}; for (let i = 0; i + K <= iv.length; i++) (at[key(i)] = at[key(i)] || []).push(i);
+  const same = (a, b) => iv[a] === iv[b] && dq[a] === dq[b];
+  const matches = [];
+  for (const ps of Object.values(at)) for (let x = 0; x < ps.length; x++) for (let y = x + 1; y < ps.length; y++) {
+    const a = ps[x], b = ps[y]; if (b - a < 4 || (a > 0 && same(a - 1, b - 1))) continue; // only the start of each repeat
+    let L = 0; while (b + L < iv.length && a + L < b && same(a + L, b + L)) L++;
+    if (L >= K + 1) matches.push({ a, b, L });
+  }
+  for (const { a, b, L } of matches) { if (a > 0) B[a - 1] += 1.2; B[b - 1] += 1.2; if (a + L < N - 1) B[a + L] += 0.6; if (b + L < N - 1) B[b + L] += 0.6; }
+  const pen = len => len < 6 ? (6 - len) * 0.35 : len > 12 ? (len - 12) * 0.2 : 0;
+  const dp = () => {
+    const f = new Float64Array(N + 1).fill(Infinity), from = new Int32Array(N + 1); f[0] = 0;
+    for (let j = 4; j <= N; j++) for (let len = 4; len <= Math.min(18, j); len++) {
+      if (!isFinite(f[j - len])) continue;
+      const c = f[j - len] + pen(len) - (j < N ? B[j - 1] : 1);
+      if (c < f[j]) { f[j] = c; from[j] = j - len; }
+    }
+    if (!isFinite(f[N])) return [0];
+    const cuts = []; for (let j = N; j > 0; j = from[j]) cuts.unshift(from[j]); return cuts;
+  };
+  let cuts = dp();
+  // inside each repeated passage, mirror the cuts chosen in one appearance onto the other
+  for (const { a, b, L } of matches) for (const c of cuts) {
+    if (c > a && c <= a + L) B[b + (c - a) - 1] += 0.7;
+    if (c > b && c <= b + L) B[a + (c - b) - 1] += 0.7;
+  }
+  if (matches.length) cuts = dp();
+  const out = []; cuts.forEach((c, i) => { const e = i + 1 < cuts.length ? cuts[i + 1] : N; if (e - c >= 4) out.push(notes.slice(c, e)); });
+  return out;
+}
+function finishContinuous(ev) {
+  contChunk(ev, true);
+  const dur = (ev.end - ev.start) / A.sr, label = evLabel(ev); ST.heard++;
+  const notes = reduceOrnaments(ev.notes), phrases = splitContinuous(notes);
+  // the phrase to sing back: one that came back most often, else the most musical
+  const toks = ph => { const r = ph.map(n => n.q ?? Math.round(n.midi)), io = ph.map((n, i) => i < ph.length - 1 ? ph[i + 1].t - n.t : n.dur), b = median(io.slice(0, -1)) || 0.2; return ph.map((n, i) => ({ iv: i ? r[i] - r[i - 1] : 0, du: qdur(io[i] / b) })); };
+  const tk = phrases.map(toks);
+  const reps = tk.map((a, i) => tk.filter((b, j) => j !== i && align(a, b).d < 0.12).length);
+  const mus = phrases.map(ph => musicality(ph).score);
+  let pick = -1; phrases.forEach((_, i) => { if (pick < 0 || reps[i] > reps[pick] || (reps[i] === reps[pick] && mus[i] > mus[pick])) pick = i; });
+  const learn = () => {
+    const ids = []; for (const ph of phrases) { const r = learnMotif(ph, label, true); if (r) ids.push(r.id); }
+    const verdict = `${dur.toFixed(0)} s of continuous music${label ? ' · ' + label : ''} · ${notes.length} notes on the top line → ${phrases.length} phrases` + (ids.length ? ` (#${[...new Set(ids)].join(', #')})` : '') + (pick >= 0 && reps[pick] ? ` · the one that came back ${reps[pick] + 1} times was sung` : '');
+    A.lastVerdict = verdict; A.lastVerdictT = Date.now();
+    if (phrases.length) A.lastNotes = phrases.map(ph => ph.map(n => noteName(n.q ?? Math.round(n.midi), keyUsesFlats(A.key))).join(' ')).join('  |  ');
+    log('event: ' + verdict + (phrases.length ? ' — ' + A.lastNotes : '')); saveState();
+  };
+  if (!S.echoFirst || pick < 0) return learn();
+  // a long line that was still short enough to hold in the ear is echoed whole, like any other phrase
+  if (dur <= 16 && notes.length >= 3) { O.queueEcho(notes, learn); A.lastVerdict = `heard ${notes.length} notes — singing them back`; A.lastVerdictT = Date.now(); return; }
+  log(`caught a phrase from the music (${phrases[pick].length} notes${reps[pick] ? ', heard ' + (reps[pick] + 1) + ' times' : ''}) — singing it back`);
+  O.queueEcho(phrases[pick], learn);
 }
 function learnEvent(ev, { dur, label, speech, fp, notes, phrases, pcm, echoed }) {
   let learned = null; const ids = [];
