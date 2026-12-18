@@ -4,6 +4,7 @@
   sung.wav       sung tune with a repeated note; a long line with a rest; a melody over a chord pad; tune 1 transposed
   wobbly.wav     badly sung: every note off-key, wide vibrato, scoops, drift, strong overtones
   minor.wav      minor melodies whose minor key only shows late, with raised sevenths; then a major tune
+  baroque_long.wav  the same three times over (two minutes), with a soprano louder in its second harmonic
   baroque.wav    continuous accompanied music with no gaps: a soprano line over a recorder a third below and a
                  walking bass, ritornello A B A C A, with a trill; the soprano is the melody to recover
 
@@ -117,10 +118,10 @@ BAROQUE_FORM = 'ABACA'
 BAROQUE_BASS = {'A': [43, 48, 50, 43], 'B': [50, 43, 45, 50], 'C': [48, 50, 43, 50]}
 
 
-def baroque():
+def baroque(name='baroque.wav', form=BAROQUE_FORM, harm=(1, 0.6, 0.3, 0.15)):
     """Continuous, legato, accompanied: no silence anywhere between the first note and the last."""
     rng = np.random.default_rng(7); e8 = 0.25
-    total = sum(sum(n[1] for n in BAROQUE[k]) for k in BAROQUE_FORM) * e8
+    total = sum(sum(n[1] for n in BAROQUE[k]) for k in form) * e8
     x = np.random.randn(int(SR * (total + 5))) * 0.002
     G = [0, 2, 4, 5, 7, 9, 11]
     def below_third(m):  # diatonic third below in G major
@@ -143,15 +144,17 @@ def baroque():
             i = int(t * SR); x[i:i + nn] += amp * sig * env / sum(harm)
             t += dur
     t = 2.0
-    for k in BAROQUE_FORM:
+    for k in form:
         line = BAROQUE[k]; ln = sum(n[1] for n in line) * e8
-        voice(t, line, 0.22, [1, 0.6, 0.3, 0.15], 0.25)                                    # soprano
+        voice(t, line, 0.22, list(harm), 0.25)                                    # soprano
         voice(t, [(below_third(n[0]), n[1]) for n in line], 0.13, [1, 0.12, 0.2], 0.05)     # recorder
         bass = [(b + o, 2) for b in BAROQUE_BASS[k] for o in (0, 7, 12, 7)]                # walking quarters
         voice(t, bass[:int(ln / (2 * e8))], 0.16, [1, 0.8, 0.5, 0.3], 0.0)
         t += ln
-    write('baroque.wav', x)
+    write(name, x)
 
 
 if __name__ == '__main__':
     whistles(); sung(); wobbly(); minor(); baroque()
+    # two minutes, three times through, with a soprano whose second harmonic is louder than its fundamental
+    baroque('baroque_long.wav', BAROQUE_FORM * 3, (0.6, 1.0, 0.45, 0.2))

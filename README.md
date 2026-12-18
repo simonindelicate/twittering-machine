@@ -82,7 +82,9 @@ stops waiting for gaps and listens at length, for up to ten minutes. It follows 
 texture: every peak of the harmonic-product spectrum strong enough to be a voice is a candidate, any that
 is only an overtone of a louder lower note is dropped, and the highest that remains is the melody, so a
 soprano is followed over recorders and continuo rather than whichever is loudest at the moment. Octaves
-are not folded, because here an octave change is real. Every twenty seconds it turns what it has heard
+are not folded, because here an octave change is real; instead a short run that leaps about an octave
+away and straight back (a soprano's second harmonic outshouting her fundamental) is put back in place.
+The noise floor is held still while it listens, so minutes of music never become the floor. Every twenty seconds it turns what it has heard
 into notes and keeps a few seconds of the sound itself. When the music stops it reduces trills and
 mordents to the notes they decorate, then cuts the whole stream into phrases at rests and long notes,
 and at the edges of anything that comes back: a passage heard twice (at any transposition) is cut the
@@ -181,4 +183,4 @@ python tests/listen.py tests/audio/minor.wav
 `listen.py` needs Python Playwright and Chrome; it prints each event with the notes the bird took from
 it. The expected melodies are noted beside each phrase in `make_test_audio.py`; `baroque.wav` is
 continuous accompanied music (soprano, recorder a third below, walking bass, ritornello form) for testing
-long listening, and its soprano line is in `BAROQUE`. Set `ALL=1` to print the whole log.
+long listening, and its soprano line is in `BAROQUE`. `baroque_long.wav` runs it three times (two minutes) with a soprano whose second harmonic is louder than its fundamental. Set `ALL=1` to print the whole log.

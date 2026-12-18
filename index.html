@@ -615,7 +615,10 @@ function yin(buf, sr) {
 function analyse(win) {
   let s2 = 0; for (let i = 0; i < win.length; i++) s2 += win[i] * win[i];
   const db = 20 * Math.log10(Math.sqrt(s2 / win.length) + 1e-9);
-  A.nf = db < A.nf ? A.nf + (db - A.nf) * 0.08 : A.nf + (db - A.nf) * 0.0008;
+  // the noise floor follows quiet quickly and loud only very slowly, and not at all while the bird is
+  // listening at length to continuous music: otherwise minutes of it would slowly become the floor, and the
+  // bird would go deaf to it
+  A.nf = db < A.nf ? A.nf + (db - A.nf) * 0.08 : A.ev && A.ev.cont ? A.nf : A.nf + (db - A.nf) * 0.0008;
   let p = db > S.minLevelDb - 6 ? yin(win, A.sr) : { hz: 0, clar: 0 };
   A.an.getFloatFrequencyData(A.fbuf);
   if (p.clar < S.pitchConfidence && S.predominantPitch && db > A.nf + 10) { const q = predominant(); if (q) p = q; }
@@ -739,8 +742,13 @@ function predominantTop() {
   const cand = [];
   for (let k = lo + 1; k < hi; k++) if (v[k] >= v[k - 1] && v[k] > v[k + 1] && v[k] >= best - 14 && f[k] >= peak - 20 && f[k] - med >= 24) cand.push(k);
   if (!cand.length) return 0;
-  // (a melody note often sits on an overtone of the bass; it is kept when it is louder than the bass note itself)
-  const real = cand.filter(k => !cand.some(j => j < k && v[j] > v[k] - 3 && f[k] < f[j] + 1 && [2, 3, 4, 5, 6].some(h => Math.abs(k / j - h) < 0.035 * h)));
+  // (a melody note often sits on an overtone of the bass. Overtones fade with height, roughly 6 dB per
+  // harmonic, so a peak is only taken for the bass's own h-th harmonic if it is no louder than that)
+  const real = cand.filter(k => !cand.some(j => {
+    if (j >= k || v[j] <= v[k] - 3) return false;
+    const h = [2, 3, 4, 5, 6].find(h => Math.abs(k / j - h) < 0.035 * h);
+    return h && f[k] < f[j] + 1 - 6 * (h - 2);
+  }));
   let k = 0; for (const c of real) if (c * binHz >= 150 && c > k) k = c;
   if (!k) return 0;
   const a = f[k - 1], b = f[k], c = f[k + 1], den = a - 2 * b + c, sh = den ? clamp(0.5 * (a - c) / den, -0.5, 0.5) : 0;
@@ -1031,6 +1039,25 @@ function contChunk(ev, final) {
   ev.frames = fr.slice(cut);
 }
 // trills and mordents are decoration: the tune is the note they decorate
+// The top line of a recording jumps an octave whenever a voice's second harmonic outshouts its fundamental
+// (sopranos do this on vowels). A short run of notes that leaps away by about an octave (or two) and leaps
+// back is put back where it belongs. Real octave leaps that don't return stay.
+function repairOctaves(notes) {
+  const out = notes.map(n => ({ ...n })), P = n => n.q ?? Math.round(n.midi);
+  const shift = (n, d) => { n.midi += d; if (n.q != null) n.q += d; if (n.raw != null) n.raw += d; };
+  for (let pass = 0; pass < 2; pass++) for (let i = 1; i < out.length; i++) {
+    const up = P(out[i]) - P(out[i - 1]); if (Math.abs(up) < 10) continue;
+    for (let j = i + 1; j < Math.min(out.length, i + 9); j++) {
+      const back = P(out[j]) - P(out[j - 1]);
+      if (Math.abs(back) < 10 || Math.sign(back) === Math.sign(up)) continue;
+      let best = 0, bc = Math.abs(up) + Math.abs(back);
+      for (const d of [-24, -12, 12, 24]) { const c = Math.abs(up + d) + Math.abs(back - d); if (c < bc - 6 && Math.abs(up + d) <= 9 && Math.abs(back - d) <= 9) { bc = c; best = d; } }
+      if (best) for (let k = i; k < j; k++) shift(out[k], best);
+      break;
+    }
+  }
+  return out;
+}
 function reduceOrnaments(notes) {
   const pq = n => n.q ?? Math.round(n.midi), out = [];
   const ioi = (a, i) => i < a.length - 1 ? a[i + 1].t - a[i].t : a[i].dur;
@@ -1098,7 +1125,7 @@ function splitContinuous(notes) {
 function finishContinuous(ev) {
   contChunk(ev, true);
   const dur = (ev.end - ev.start) / A.sr, label = evLabel(ev); ST.heard++;
-  const notes = reduceOrnaments(ev.notes), phrases = splitContinuous(notes);
+  const notes = reduceOrnaments(repairOctaves(ev.notes)), phrases = splitContinuous(notes);
   // the phrase to sing back: one that came back most often, else the most musical
   const toks = ph => { const r = ph.map(n => n.q ?? Math.round(n.midi)), io = ph.map((n, i) => i < ph.length - 1 ? ph[i + 1].t - n.t : n.dur), b = median(io.slice(0, -1)) || 0.2; return ph.map((n, i) => ({ iv: i ? r[i] - r[i - 1] : 0, du: qdur(io[i] / b) })); };
   const tk = phrases.map(toks);
