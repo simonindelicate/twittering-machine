@@ -26,7 +26,7 @@ const DEFAULTS = {
   threshold: 2.0, hysteresis: 0.55, habituationSec: 12, minLevelDb: -58,
   speechMode: 'granulate', keepMelodicAudio: true, maxSamples: 200,
   runDays: 14, plasticityStart: 1.0, plasticityFloor: 0.05, plasticityOverride: -1,
-  pitchConfidence: 0.72, showDiag: false, waitAfterMusic: 2.5, composers: 'both', scoreEffort: 'medium', scoreModel: 'gpt-6.1-sol', gemsOn: true, gemNominate: 0.6, gemPush: 0.85, gemRecur: 3, judgeBlind: true, maxGems: 12, gemEveryMin: 3, judgeModel: '', judgeEffort: 'high', composerEffort: 'low', allowKnownGems: true, composerServer: 'off', serverUrl: '/api/compose', musicalityBoost: 1, melodySimplicity: 10, outOfKeyCost: 0.35, minNoteSec: 0.09, phraseEndSec: 1.0, splitRestSec: 1.5, contMode: true, contAfterSec: 10, contMaxSec: 600, echoFirst: true, replyDelay: 0.5, interruptible: true, predominantPitch: true,
+  pitchConfidence: 0.72, showDiag: false, waitAfterMusic: 2.5, composers: 'both', scoreEffort: 'medium', scoreModel: 'gpt-6.1-sol', gemsOn: true, gemNominate: 0.6, gemPush: 0.85, gemRecur: 3, judgeBlind: true, maxGems: 12, gemEveryMin: 3, judgeModel: '', judgeEffort: 'high', composerEffort: 'low', allowKnownGems: true, composerServer: 'off', serverUrl: '/api/compose', musicalityBoost: 1, melodySimplicity: 10, outOfKeyCost: 0.35, minNoteSec: 0.09, phraseEndSec: 1.0, splitRestSec: 1.5, contMode: true, contAfterSec: 10, contMaxSec: 600, useBasicPitch: true, echoFirst: true, replyDelay: 0.5, interruptible: true, predominantPitch: true,
   mergeDist: 0.25, decayPerHour: 0.97, settingsVersion: 3,
   masterVol: 0.8, bedVol: 0.22, voiceVol: 0.6, samplesVol: 0.45, density: 0.5,
   exportDrone: true, exportBass: true, exportSamples: true, presenceMode: 'off', camera: false, glitch: 0.6, showThoughts: true, autostart: false
@@ -370,6 +370,7 @@ async function wake() {
   }
   if (A.started) return; A.started = true;
   $('#wake').style.display = 'none';
+  setTimeout(bpLoad, 1500); // the note transcriber loads in the background once the bird is awake
   A.ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
   try { await A.ctx.resume(); } catch (e) {}
   A.sr = A.ctx.sampleRate; A.ringLen = Math.floor(A.sr * 32); A.ring = new Float32Array(A.ringLen);
@@ -839,6 +840,76 @@ function finishEvent(ev) {
   if (echo) { O.queueEcho(sung, learn); A.lastVerdict = `heard ${notes.length} notes — singing them back`; A.lastVerdictT = Date.now(); }
   else learn();
 }
+// ---- trained note transcription for continuous music ----
+// Spotify's Basic Pitch (Apache 2.0), bundled with TensorFlow.js and its model inlined into the page so it
+// works offline. It writes out every note in a mixed recording; melodyLine then picks the tune from them.
+const BPX = { state: 'idle', bp: null };
+function bpLoad() {
+  if (BPX.state !== 'idle' || !S.useBasicPitch || typeof BPLib === 'undefined' || typeof BP_MODEL === 'undefined') return;
+  BPX.state = 'loading';
+  try {
+    const { tf, BasicPitch } = BPLib, bin = Uint8Array.from(atob(BP_WEIGHTS_B64), c => c.charCodeAt(0)).buffer;
+    const model = tf.loadGraphModel(tf.io.fromMemory({ modelTopology: BP_MODEL.modelTopology, weightSpecs: BP_MODEL.weightsManifest[0].weights, weightData: bin, format: BP_MODEL.format, generatedBy: BP_MODEL.generatedBy, convertedBy: BP_MODEL.convertedBy }));
+    BPX.bp = new BasicPitch(model);
+    model.then(() => { BPX.state = 'ready'; log(`note transcription ready (Basic Pitch, ${tf.getBackend()})`); },
+      e => { BPX.state = 'failed'; log('note transcription could not load; continuous music will use the top line: ' + e.message, 'err'); });
+  } catch (e) { BPX.state = 'failed'; log('note transcription could not load: ' + e.message, 'err'); }
+}
+async function bpNotes(pcm, sr) {
+  const len = Math.ceil(pcm.length * 22050 / sr), oc = new OfflineAudioContext(1, len, 22050);
+  const b = oc.createBuffer(1, pcm.length, sr); b.copyToChannel(pcm, 0);
+  const src = oc.createBufferSource(); src.buffer = b; src.connect(oc.destination); src.start();
+  const audio = (await oc.startRendering()).getChannelData(0);
+  const frames = [], onsets = [], contours = [];
+  await BPX.bp.evaluateModel(audio, (f, o, c) => { frames.push(...f); onsets.push(...o); contours.push(...c); }, () => {});
+  const { outputToNotesPoly, noteFramesToTime, addPitchBendsToNoteEvents } = BPLib;
+  // the reference settings: onsets 0.5, frames 0.3, shortest note about 128 ms
+  return noteFramesToTime(addPitchBendsToNoteEvents(contours, outputToNotesPoly(frames, onsets, 0.5, 0.3, 11)))
+    .map(n => ({ t: n.startTimeSeconds, dur: n.durationSeconds, midi: n.pitchMidi, amp: n.amplitude }));
+}
+// The tune among all the notes sounding: a Viterbi path over pitches (and rest) in 50 ms steps that
+// prefers loud notes, prefers higher ones a little (melodies usually sit on top), and pays for every
+// change of note and for the size of each leap, so it follows one line rather than hopping between voices.
+function melodyLine(evs, dur) {
+  const HOP = 0.05, LO = 48, HI = 96, P = HI - LO + 1, R = P, NS = P + 1, T = Math.ceil(dur / HOP) + 1;
+  const MINAMP = 0.3, HIGH = 0.12, JUMP = 0.12, STAY = 0.4; // tuned on a real ensemble recording of BWV 208/9
+  const G = new Float32Array(T * P), onset = new Set();
+  for (const e of evs) {
+    const p = Math.round(e.midi) - LO; if (p < 0 || p >= P) continue;
+    const a = Math.max(0, Math.floor(e.t / HOP)), b = Math.min(T - 1, Math.floor((e.t + e.dur) / HOP));
+    for (let t = a; t <= b; t++) if (e.amp > G[t * P + p]) G[t * P + p] = e.amp;
+    onset.add(a * P + p);
+  }
+  let cost = new Float64Array(NS), next = new Float64Array(NS); const back = new Int16Array(T * NS), em = new Float64Array(NS);
+  for (let t = 0; t < T; t++) {
+    let any = false;
+    for (let s = 0; s < P; s++) { const g = G[t * P + s]; if (g >= MINAMP) { em[s] = -2 * g - HIGH * (s + LO - 72); any = true; } else em[s] = 3; }
+    em[R] = any ? 0.6 : -0.5;
+    for (let s = 0; s < NS; s++) {
+      let b = Infinity, bi = 0;
+      for (let r = 0; r < NS; r++) {
+        const tr = r === s ? 0 : (r === R || s === R) ? 0.3 : JUMP * Math.abs(r - s) + STAY;
+        const c = cost[r] + tr; if (c < b) { b = c; bi = r; }
+      }
+      next[s] = b + em[s]; back[t * NS + s] = bi;
+    }
+    [cost, next] = [next, cost];
+  }
+  let s = 0; for (let k = 1; k < NS; k++) if (cost[k] < cost[s]) s = k;
+  const path = new Int16Array(T); for (let t = T - 1; t >= 0; t--) { path[t] = s; s = back[t * NS + s]; }
+  const notes = []; let cur = null;
+  for (let t = 0; t < T; t++) {
+    if (path[t] === R) { cur = null; continue; }
+    const m = path[t] + LO;
+    // a new note on the same pitch only where it is really struck again: the transcriber also marks
+    // onsets inside held, wavering notes
+    const g = G[t * P + path[t]], gp = t ? G[(t - 1) * P + path[t]] : 0;
+    const restruck = onset.has(t * P + path[t]) && (gp < MINAMP || g > gp + 0.15);
+    if (cur && cur.midi === m && !restruck) cur.dur += HOP;
+    else { cur = { midi: m, q: m, raw: m, t: t * HOP, dur: HOP }; notes.push(cur); }
+  }
+  return notes.filter(n => n.dur >= 0.08);
+}
 // ---- continuous music ----
 const evLabel = ev => { let label = '', best = 0; for (const [k, v] of Object.entries(ev.labels)) if (v > best) { best = v; label = k; } return label; };
 // turn the frames gathered so far into notes along the top line, and keep a few seconds of the sound itself
@@ -853,7 +924,15 @@ function contChunk(ev, final) {
   // only the top line counts: a frame with no clear top voice is a gap, never a fallback to whatever else was loudest
   const asTop = part.map(f => f.top ? { ...f, hz: f.top, clar: Math.max(f.clar, S.pitchConfidence), hps: false } : { ...f, hz: 0, clar: 0, hps: false });
   const notes = segmentNotes(asTop, A.hop / A.sr, { noFold: true });
-  ev.notes.push(...notes);
+  // with the trained transcriber ready, the melody comes from its notes instead; the top-line notes stay
+  // as the fallback if it fails. Chunks are queued so they land in order.
+  if (BPX.state === 'ready' && part.length > 1) {
+    const t0 = part[0].t, pcm = readRing(ev.start + Math.round(t0 * A.sr), Math.round((part[part.length - 1].t - t0) * A.sr));
+    ev.pending = (ev.pending || Promise.resolve()).then(async () => {
+      try { const evs = await bpNotes(pcm, A.sr); ev.notes.push(...melodyLine(evs, pcm.length / A.sr).map(n => ({ ...n, t: n.t + t0 }))); ev.bpChunks = (ev.bpChunks || 0) + 1; }
+      catch (e) { log('note transcription failed, using the top line instead: ' + e.message, 'err'); ev.notes.push(...notes); }
+    });
+  } else ev.pending = (ev.pending || Promise.resolve()).then(() => { ev.notes.push(...notes); });
   if (notes.length >= 3) {
     const t0 = notes[0].t, pcm = readRing(ev.start + Math.round(t0 * A.sr), Math.round(Math.min(6, part[part.length - 1].t - t0) * A.sr));
     const fp = ev.cfp.map(x => x / Math.max(1, ev.ncfp));
@@ -966,8 +1045,9 @@ function splitContinuous(notes) {
   const out = []; cuts.forEach((c, i) => { const e = i + 1 < cuts.length ? cuts[i + 1] : N; if (e - c >= 4) out.push(notes.slice(c, e)); });
   return out;
 }
-function finishContinuous(ev) {
+async function finishContinuous(ev) {
   contChunk(ev, true);
+  await ev.pending;
   const dur = (ev.end - ev.start) / A.sr, label = evLabel(ev); ST.heard++;
   const notes = reduceOrnaments(repairOctaves(ev.notes)), phrases = splitContinuous(notes);
   // the phrase to sing back: one that came back most often, else the most musical
@@ -996,7 +1076,7 @@ function finishContinuous(ev) {
       if (g.length >= 2) log(`a passage came back ${g.length} times — learning its clearest hearing`, 'good');
       for (let k = 0; k < g.length; k++) { const r = learnMotif(phrases[m], label, true, g.length); if (r) ids.push(r.id); }
     }
-    const verdict = `${dur.toFixed(0)} s of continuous music${label ? ' · ' + label : ''} · ${notes.length} notes on the top line → ${phrases.length} phrases` + (ids.length ? ` (#${[...new Set(ids)].join(', #')})` : '') + (pick >= 0 && reps[pick] ? ` · the one that came back ${reps[pick] + 1} times was sung` : '');
+    const verdict = `${dur.toFixed(0)} s of continuous music${label ? ' · ' + label : ''} · ${notes.length} notes ${ev.bpChunks ? 'in the melody (transcribed)' : 'on the top line'} → ${phrases.length} phrases` + (ids.length ? ` (#${[...new Set(ids)].join(', #')})` : '') + (pick >= 0 && reps[pick] ? ` · the one that came back ${reps[pick] + 1} times was sung` : '');
     A.lastVerdict = verdict; A.lastVerdictT = Date.now();
     if (phrases.length) A.lastNotes = phrases.map(ph => ph.map(n => noteName(n.q ?? Math.round(n.midi), keyUsesFlats(A.key))).join(' ')).join('  |  ');
     log('event: ' + verdict + (phrases.length ? ' — ' + A.lastNotes : '')); saveState();
@@ -1569,9 +1649,10 @@ const GEM_BASE = 10000; // gems appear to the composer as motif ids GEM_BASE + g
 const gemAsMotif = g => ({ id: GEM_BASE + g.id, toks: g.toks, first: g.first, tempo: g.tempo, gem: true });
 // recur: how many times this phrase came back within one long listening. A theme is what music returns
 // to, so a phrase that recurs gemRecur times is a gem whatever its musicality score says.
-const recurs = c => S.gemRecur > 0 && (c.recur || 0) >= S.gemRecur;
+const pitchCount = toks => { let p = 0; const seen = new Set([0]); for (const t of toks.slice(1)) seen.add(p += t.iv); return seen.size; };
+const recurs = c => S.gemRecur > 0 && (c.recur || 0) >= S.gemRecur && c.mus >= 0.45 && (!c.toks || pitchCount(c.toks) >= 3); // a held note re-struck is not a theme
 function nominateGem(toks, first, tempo, mus, label, recur = 0) {
-  if (!S.gemsOn || toks.length < 4 || (mus.score < S.gemNominate && !recurs({ recur }))) return;
+  if (!S.gemsOn || toks.length < 4 || (mus.score < S.gemNominate && !recurs({ recur, mus: mus.score, toks }))) return;
   const snap = { toks: toks.map(t => ({ ...t })), first, tempo, mus: mus.score, parts: mus.parts, label, t: Date.now(), recur };
   // already a gem? then it is simply heard again
   for (const g of ST.gems) if (align(g.toks, snap.toks).d < 0.12) { g.heard = (g.heard || 1) + Math.max(1, recur); g.last = Date.now(); saveState(); return; }

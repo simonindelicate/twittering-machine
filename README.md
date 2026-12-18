@@ -76,6 +76,18 @@ cheaper where a note is audibly re-sung, and notes outside the phrase's key cost
 key is chosen by trying all twelve over the whole phrase. Vibrato, scoops, drift and octave errors cost
 more to follow than to ignore, so they disappear; out-of-key notes the voice really sings survive.
 
+**Trained transcription for continuous music.** Hand-tuned peak picking cannot separate a tune from a
+dense ensemble, so in continuous listening each twenty-second stretch is transcribed by Spotify's
+[Basic Pitch](https://github.com/spotify/basic-pitch) (Apache 2.0), which writes out every note in a
+mixed recording. It is bundled with TensorFlow.js and its model is inlined into the page
+(assets/basicpitch, rebuilt by tools/build-basicpitch.sh), so it works offline; it loads in the background
+when the bird wakes and falls back to the top-line tracker described below if it can't. `melodyLine` then
+picks the tune from those notes: a Viterbi path over pitches in 50 ms steps that prefers loud notes,
+prefers higher ones a little, pays for every change and leap so it follows one line rather than hopping
+between voices, and only starts a repeated note where it is really struck again. Played a real ensemble
+recording of *Sheep May Safely Graze*, the bird heard its main theme (B♭ C D B♭ D C F B♭) come back nine
+times, made it a gem and sang it back. *Trained note transcription* in the panel switches it off.
+
 **Continuous music.** A record, a busker or someone noodling on the guitar never leaves the second of
 quiet that ends a phrase. After ten seconds of unbroken music (*Long listening* in the panel) the bird
 stops waiting for gaps and listens at length, for up to ten minutes. It follows the top line of the

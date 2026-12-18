@@ -73,6 +73,7 @@ body.idle,body.idle *{cursor:none}
   <label>Phrase ends after (s of quiet)<input type="number" step="0.1" data-k="phraseEndSec"></label>
   <label>Long listening for continuous music<input type="checkbox" data-k="contMode"></label>
   <label>…after (s of unbroken music)<input type="number" step="1" data-k="contAfterSec"></label>
+  <label>Trained note transcription (Basic Pitch)<input type="checkbox" data-k="useBasicPitch"></label>
   <label>Split at rests longer than (s)<input type="number" step="0.1" data-k="splitRestSec"></label>
   <div class="hint">Everything between two silences of "phrase ends after" length is one phrase, up to 24 notes. Longer performances are divided at their longest rest.</div>
   <label>Sing back what it hears first<input type="checkbox" data-k="echoFirst"></label>
@@ -169,6 +170,9 @@ body.idle,body.idle *{cursor:none}
   <div class="hint">Every sound the bird has kept this run, as stored (trimmed and normalised), in the order it heard them, with half a second of silence between each.</div>
 </div>
 
+<script>
+/*BPLIB*/
+</script>
 <script>
 /*DATA*/
 </script>

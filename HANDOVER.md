@@ -76,19 +76,24 @@ recurring twice, and some memories are accompaniment figures (C F C F A C A C). 
 to twelve strong pitches at once with the melody rarely the strongest, so hand-tuned peak picking cannot
 separate tune from texture.
 
+## Done since: trained transcription
+
+Package installs now work in this workspace (Simon's "Allowed websites: standard download sites" already
+covered pip and npm). Basic Pitch is bundled into the page (see README). On Simon's recording, played
+through tests/listen.py, the bird heard the theme B♭5 C6 D6 B♭5 D6 C6 F5 B♭5 come back nine times
+(at roughly 16, 18, 53, 90, 92, 135, 138, 224, 228 s), made it a gem by recurrence, and sang it back.
+melodyLine's settings (minimum amplitude 0.3, preference for height 0.12 per semitone, leap 0.12,
+change 0.4) were chosen on that recording by how much of it recurs; a lower height preference does better
+on the synthetic baroque_long (whose soprano's loud second harmonic makes Basic Pitch report a ghost
+octave) but finds the theme far less often in the real recording. Recurrence gems now also need three
+distinct pitches and musicality 0.45, so a held note re-struck is not a theme.
+
 ## Next step
 
-Use a trained transcription model, then choose the melody among clean note events.
-
-1. Install Spotify's Basic Pitch here (pip install basic-pitch; it can run on ONNX) and transcribe the
-   MP3. Package installs were blocked in the previous session; Simon has been asked to enable them.
-2. Get ground truth for the aria (a public-domain score or MIDI of BWV 208/9) and measure, offline, how
-   well "uppermost line that moves smoothly from note to note" over Basic Pitch's notes recovers the
-   melody, and whether its ritornello returns are found by findRepeats and grouped.
-3. Port it to the page: @spotify/basic-pitch with TensorFlow.js from a CDN (the page already loads
-   MediaPipe from jsDelivr), used in continuous listening in place of predominantTop, on the audio of
-   each twenty-second chunk. Keep the existing path as a fallback when the model can't load.
-4. Re-run every test recording (expected results below) and the MP3 through tests/listen.py.
+Simon to hear what the bird keeps from the real recording in the real room, and the judge to name the
+gem. If the room (speaker, SM58, reverb) degrades it, the place to look is melodyLine and the
+re-strike rule. Ground truth for the aria (a public-domain score) would allow measuring note accuracy
+rather than recurrence.
 
 ## Testing
 
