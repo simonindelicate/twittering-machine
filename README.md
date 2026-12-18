@@ -89,8 +89,16 @@ into notes and keeps a few seconds of the sound itself. When the music stops it 
 mordents to the notes they decorate, then cuts the whole stream into phrases at rests and long notes,
 and at the edges of anything that comes back: a passage heard twice (at any transposition) is cut the
 same way each time, so a refrain or ritornello is recognised as one phrase and reinforced by every
-return. It then sings back the phrase that came back most often, or the most musical, and learns the
-rest. A continuous line of sixteen seconds or less is still echoed whole.
+return. Repeats are found by aligning the stream with
+itself, allowing for the odd wrong, extra or missing note, because no two hearings of a passage are
+transcribed alike. The phrases that are the same passage come back are grouped, and each group is learned
+through its most typical hearing (the one closest to all the others, which has the fewest mistakes),
+reinforced once for every return. It then sings back the phrase that came back most often, or the most
+musical, and learns the rest.
+
+A phrase that came back *Gem if it recurs* times (three by default) in one listening becomes a gem
+automatically, like a phrase above the push threshold: a theme is what music returns to, whatever the
+musicality score makes of it. The judge only names it. A continuous line of sixteen seconds or less is still echoed whole.
 
 **Replying.** Every melody it hears is sung straight back at its own pitch names and timing, lifted
 into the bird's whistling register — then it is learned.
@@ -183,4 +191,4 @@ python tests/listen.py tests/audio/minor.wav
 `listen.py` needs Python Playwright and Chrome; it prints each event with the notes the bird took from
 it. The expected melodies are noted beside each phrase in `make_test_audio.py`; `baroque.wav` is
 continuous accompanied music (soprano, recorder a third below, walking bass, ritornello form) for testing
-long listening, and its soprano line is in `BAROQUE`. `baroque_long.wav` runs it three times (two minutes) with a soprano whose second harmonic is louder than its fundamental. Set `ALL=1` to print the whole log.
+long listening, and its soprano line is in `BAROQUE`. `baroque_long.wav` runs it three times (two minutes) with a soprano whose second harmonic is louder than its fundamental, and `baroque_real.wav` is that as a performance in a hall: each return decorated and paced differently, wide vibrato, reverb. Each has a `.truth.json` of the soprano line. Set `ALL=1` to print the whole log.

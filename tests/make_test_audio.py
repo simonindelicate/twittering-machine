@@ -4,6 +4,7 @@
   sung.wav       sung tune with a repeated note; a long line with a rest; a melody over a chord pad; tune 1 transposed
   wobbly.wav     badly sung: every note off-key, wide vibrato, scoops, drift, strong overtones
   minor.wav      minor melodies whose minor key only shows late, with raised sevenths; then a major tune
+  baroque_real.wav  as baroque_long, performed: each return decorated and paced differently, wide vibrato, reverb
   baroque_long.wav  the same three times over (two minutes), with a soprano louder in its second harmonic
   baroque.wav    continuous accompanied music with no gaps: a soprano line over a recorder a third below and a
                  walking bass, ritornello A B A C A, with a trill; the soprano is the melody to recover
@@ -118,7 +119,7 @@ BAROQUE_FORM = 'ABACA'
 BAROQUE_BASS = {'A': [43, 48, 50, 43], 'B': [50, 43, 45, 50], 'C': [48, 50, 43, 50]}
 
 
-def baroque(name='baroque.wav', form=BAROQUE_FORM, harm=(1, 0.6, 0.3, 0.15)):
+def baroque(name='baroque.wav', form=BAROQUE_FORM, harm=(1, 0.6, 0.3, 0.15), real=False):
     """Continuous, legato, accompanied: no silence anywhere between the first note and the last."""
     rng = np.random.default_rng(7); e8 = 0.25
     total = sum(sum(n[1] for n in BAROQUE[k]) for k in form) * e8
@@ -143,18 +144,36 @@ def baroque(name='baroque.wav', form=BAROQUE_FORM, harm=(1, 0.6, 0.3, 0.15)):
             env = np.minimum(1, np.minimum(tt / 0.02, (tt[-1] - tt + legato) / 0.04))
             i = int(t * SR); x[i:i + nn] += amp * sig * env / sum(harm)
             t += dur
-    t = 2.0
+    t = 2.0; truth = []
     for k in form:
-        line = BAROQUE[k]; ln = sum(n[1] for n in line) * e8
-        voice(t, line, 0.22, list(harm), 0.25)                                    # soprano
+        line = BAROQUE[k]
+        if real:  # a performance: each return is decorated differently and taken at its own tempo
+            dec = []
+            for n in line:
+                if n[1] >= 2 and len(n) == 2 and rng.random() < 0.25: dec += [(n[0], n[1] - 1), (n[0] + 2 if rng.random() < 0.5 else n[0] - 1, 1)]
+                else: dec.append(n)
+            line = dec
+            e8 = 0.25 * rng.uniform(0.9, 1.1)
+        ln = sum(n[1] for n in line) * e8
+        tt = t
+        for n in line: truth.append((round(tt, 4), round(tt + n[1] * e8, 4), n[0])); tt += n[1] * e8
+        voice(t, line, 0.22, list(harm), 0.45 if real else 0.25)                  # soprano
         voice(t, [(below_third(n[0]), n[1]) for n in line], 0.13, [1, 0.12, 0.2], 0.05)     # recorder
         bass = [(b + o, 2) for b in BAROQUE_BASS[k] for o in (0, 7, 12, 7)]                # walking quarters
         voice(t, bass[:int(ln / (2 * e8))], 0.16, [1, 0.8, 0.5, 0.3], 0.0)
         t += ln
+    if real:  # a hall: 1.6 s of reverb, a little room noise
+        n = int(SR * 1.6); ir = rng.standard_normal(n) * np.exp(-np.arange(n) / (SR * 0.35)); ir[0] = 6
+        L = len(x) + n; F = 1 << (L - 1).bit_length()
+        y = np.fft.irfft(np.fft.rfft(x, F) * np.fft.rfft(ir / np.abs(ir).sum() * 8, F), F)[:len(x)]
+        x[:] = y / np.abs(y).max() * 0.5 + rng.standard_normal(len(x)) * 0.004
     write(name, x)
+    import json; json.dump(truth, open(OUT / name.replace('.wav', '.truth.json'), 'w'))  # the soprano line, for scoring
 
 
 if __name__ == '__main__':
     whistles(); sung(); wobbly(); minor(); baroque()
     # two minutes, three times through, with a soprano whose second harmonic is louder than its fundamental
     baroque('baroque_long.wav', BAROQUE_FORM * 3, (0.6, 1.0, 0.45, 0.2))
+    # the same as a performance in a hall: every return decorated differently, rubato, wide vibrato, reverb
+    baroque('baroque_real.wav', BAROQUE_FORM * 3, (0.6, 1.0, 0.45, 0.2), real=True)

@@ -26,7 +26,7 @@ const DEFAULTS = {
   threshold: 2.0, hysteresis: 0.55, habituationSec: 12, minLevelDb: -58,
   speechMode: 'granulate', keepMelodicAudio: true, maxSamples: 200,
   runDays: 14, plasticityStart: 1.0, plasticityFloor: 0.05, plasticityOverride: -1,
-  pitchConfidence: 0.72, showDiag: false, waitAfterMusic: 2.5, composers: 'both', scoreEffort: 'medium', scoreModel: 'gpt-6.1-sol', gemsOn: true, gemNominate: 0.6, gemPush: 0.85, judgeBlind: true, maxGems: 12, gemEveryMin: 3, judgeModel: '', judgeEffort: 'high', composerEffort: 'low', allowKnownGems: true, composerServer: 'off', serverUrl: '/api/compose', musicalityBoost: 1, melodySimplicity: 10, outOfKeyCost: 0.35, minNoteSec: 0.09, phraseEndSec: 1.0, splitRestSec: 1.5, contMode: true, contAfterSec: 10, contMaxSec: 600, echoFirst: true, replyDelay: 0.5, interruptible: true, predominantPitch: true,
+  pitchConfidence: 0.72, showDiag: false, waitAfterMusic: 2.5, composers: 'both', scoreEffort: 'medium', scoreModel: 'gpt-6.1-sol', gemsOn: true, gemNominate: 0.6, gemPush: 0.85, gemRecur: 3, judgeBlind: true, maxGems: 12, gemEveryMin: 3, judgeModel: '', judgeEffort: 'high', composerEffort: 'low', allowKnownGems: true, composerServer: 'off', serverUrl: '/api/compose', musicalityBoost: 1, melodySimplicity: 10, outOfKeyCost: 0.35, minNoteSec: 0.09, phraseEndSec: 1.0, splitRestSec: 1.5, contMode: true, contAfterSec: 10, contMaxSec: 600, echoFirst: true, replyDelay: 0.5, interruptible: true, predominantPitch: true,
   mergeDist: 0.25, decayPerHour: 0.97, settingsVersion: 3,
   masterVol: 0.8, bedVol: 0.22, voiceVol: 0.6, samplesVol: 0.45, density: 0.5,
   exportDrone: true, exportBass: true, exportSamples: true, presenceMode: 'off', camera: false, glitch: 0.6, showThoughts: true, autostart: false
@@ -904,6 +904,33 @@ function reduceOrnaments(notes) {
 // Cut a long unbroken stream of notes into phrases. Phrases end at rests and long notes, and a passage
 // that comes back (a refrain, a ritornello) is cut the same way every time it appears, so its returns are
 // recognised as the same phrase and reinforce it.
+// Local alignment of an interval stream against itself (Smith-Waterman), taking the best-scoring repeated
+// passages one at a time and blocking each before looking for the next. Returns [{a, b, La, Lb}]: notes
+// a..a+La come back as notes b..b+Lb.
+function findRepeats(iv, dq, maxN = 60) {
+  const n = iv.length, out = []; if (n < 12) return out;
+  const sc = (x, y) => { const d = Math.abs(iv[x] - iv[y]); let s = d === 0 ? 2 : d === 12 ? 1 : d === 1 ? -0.5 : -1.5; if (dq[x] === dq[y]) s += 0.5; return s; };
+  const W = n + 1, H = new Float32Array(W * W), blocked = new Uint8Array(W * W), GAP = 2;
+  for (let round = 0; round < maxN; round++) {
+    H.fill(0); let best = 0, bi = 0, bj = 0;
+    for (let i = 1; i <= n; i++) for (let j = i + 4; j <= n; j++) {
+      const k = i * W + j; if (blocked[k]) continue;
+      const h = Math.max(0, H[k - W - 1] + sc(i - 1, j - 1), H[k - W] - GAP, H[k - 1] - GAP);
+      H[k] = h; if (h > best) { best = h; bi = i; bj = j; }
+    }
+    if (best < 12) break;
+    let i = bi, j = bj; const ei = bi, ej = bj;
+    while (i > 0 && j > 0 && H[i * W + j] > 0) {
+      const k = i * W + j, h = H[k];
+      if (Math.abs(h - (H[k - W - 1] + sc(i - 1, j - 1))) < 1e-3) { i--; j--; }
+      else if (Math.abs(h - (H[k - W] - GAP)) < 1e-3) i--; else j--;
+    }
+    // block this pairing of the two passages (and its mirror) so the next round finds something else
+    for (let x = i; x <= ei; x++) for (let y = j; y <= ej; y++) { blocked[x * W + y] = 1; if (y < W && x < W) blocked[y * W + x] = 1; }
+    if (ei - i >= 5 && ej - j >= 5 && j >= ei) out.push({ a: i, b: j, La: ei - i, Lb: ej - j });
+  }
+  return out;
+}
 function splitContinuous(notes) {
   const N = notes.length; if (N < 5) return N >= 3 ? [notes] : [];
   const p = notes.map(n => n.q ?? Math.round(n.midi)), iv = p.slice(1).map((x, i) => x - p[i]);
@@ -914,17 +941,10 @@ function splitContinuous(notes) {
     const gap = notes[i + 1].t - (notes[i].t + notes[i].dur);
     B[i] = clamp(gap / 0.3, 0, 1) + 0.8 * clamp((ioi[i] / medIoi - 1.4) / 1.6, 0, 1);
   }
-  // repeats: the same run of intervals and rhythms (at any transposition) starting in two places
-  const K = 5, key = i => iv.slice(i, i + K).join(',') + '|' + dq.slice(i, i + K).join(',');
-  const at = {}; for (let i = 0; i + K <= iv.length; i++) (at[key(i)] = at[key(i)] || []).push(i);
-  const same = (a, b) => iv[a] === iv[b] && dq[a] === dq[b];
-  const matches = [];
-  for (const ps of Object.values(at)) for (let x = 0; x < ps.length; x++) for (let y = x + 1; y < ps.length; y++) {
-    const a = ps[x], b = ps[y]; if (b - a < 4 || (a > 0 && same(a - 1, b - 1))) continue; // only the start of each repeat
-    let L = 0; while (b + L < iv.length && a + L < b && same(a + L, b + L)) L++;
-    if (L >= K + 1) matches.push({ a, b, L });
-  }
-  for (const { a, b, L } of matches) { if (a > 0) B[a - 1] += 1.2; B[b - 1] += 1.2; if (a + L < N - 1) B[a + L] += 0.6; if (b + L < N - 1) B[b + L] += 0.6; }
+  // repeats: passages that come back, found by aligning the stream with itself (at any transposition, and
+  // allowing for the odd wrong, extra or missing note, since no two hearings transcribe alike)
+  const matches = findRepeats(iv, dq);
+  for (const { a, b, La, Lb } of matches) { if (a > 0) B[a - 1] += 1.2; if (b > 0) B[b - 1] += 1.2; if (a + La < N - 1) B[a + La] += 0.6; if (b + Lb < N - 1) B[b + Lb] += 0.6; }
   const pen = len => len < 6 ? (6 - len) * 0.35 : len > 12 ? (len - 12) * 0.2 : 0;
   const dp = () => {
     const f = new Float64Array(N + 1).fill(Infinity), from = new Int32Array(N + 1); f[0] = 0;
@@ -938,9 +958,9 @@ function splitContinuous(notes) {
   };
   let cuts = dp();
   // inside each repeated passage, mirror the cuts chosen in one appearance onto the other
-  for (const { a, b, L } of matches) for (const c of cuts) {
-    if (c > a && c <= a + L) B[b + (c - a) - 1] += 0.7;
-    if (c > b && c <= b + L) B[a + (c - b) - 1] += 0.7;
+  for (const { a, b, La, Lb } of matches) for (const c of cuts) {
+    if (c > a && c <= a + La) B[clamp(b + Math.round((c - a) * Lb / La) - 1, 0, N - 1)] += 0.7;
+    if (c > b && c <= b + Lb) B[clamp(a + Math.round((c - b) * La / Lb) - 1, 0, N - 1)] += 0.7;
   }
   if (matches.length) cuts = dp();
   const out = []; cuts.forEach((c, i) => { const e = i + 1 < cuts.length ? cuts[i + 1] : N; if (e - c >= 4) out.push(notes.slice(c, e)); });
@@ -952,12 +972,30 @@ function finishContinuous(ev) {
   const notes = reduceOrnaments(repairOctaves(ev.notes)), phrases = splitContinuous(notes);
   // the phrase to sing back: one that came back most often, else the most musical
   const toks = ph => { const r = ph.map(n => n.q ?? Math.round(n.midi)), io = ph.map((n, i) => i < ph.length - 1 ? ph[i + 1].t - n.t : n.dur), b = median(io.slice(0, -1)) || 0.2; return ph.map((n, i) => ({ iv: i ? r[i] - r[i - 1] : 0, du: qdur(io[i] / b) })); };
-  const tk = phrases.map(toks);
-  const reps = tk.map((a, i) => tk.filter((b, j) => j !== i && align(a, b).d < 0.12).length);
+  const tk = phrases.map(toks), n = phrases.length;
+  // group the phrases that are the same passage heard again (looser than a match between visitors: these
+  // are one performance's returns, transcribed a little differently each time)
+  const D = tk.map((a, i) => tk.map((b, j) => i === j ? 0 : j < i ? null : align(a, b).d));
+  for (let i = 0; i < n; i++) for (let j = 0; j < i; j++) D[i][j] = D[j][i];
+  const group = new Array(n).fill(-1), groups = [];
+  for (let i = 0; i < n; i++) if (group[i] < 0) {
+    const g = [i]; group[i] = groups.length;
+    for (let j = i + 1; j < n; j++) if (group[j] < 0 && D[i][j] < 0.3) { g.push(j); group[j] = groups.length; }
+    groups.push(g);
+  }
+  // each group is represented by its most typical member: the one closest to all the others, which is
+  // the hearing with the fewest mistakes
+  const medoid = g => g.reduce((b, i) => g.reduce((s, j) => s + D[i][j], 0) < g.reduce((s, j) => s + D[b][j], 0) ? i : b, g[0]);
+  const reps = phrases.map((_, i) => groups[group[i]].length - 1);
   const mus = phrases.map(ph => musicality(ph).score);
-  let pick = -1; phrases.forEach((_, i) => { if (pick < 0 || reps[i] > reps[pick] || (reps[i] === reps[pick] && mus[i] > mus[pick])) pick = i; });
+  let pick = -1; groups.forEach(g => { const i = medoid(g); if (pick < 0 || reps[i] > reps[pick] || (reps[i] === reps[pick] && mus[i] > mus[pick])) pick = i; });
   const learn = () => {
-    const ids = []; for (const ph of phrases) { const r = learnMotif(ph, label, true); if (r) ids.push(r.id); }
+    const ids = [];
+    for (const g of groups) {
+      const m = medoid(g);
+      if (g.length >= 2) log(`a passage came back ${g.length} times — learning its clearest hearing`, 'good');
+      for (let k = 0; k < g.length; k++) { const r = learnMotif(phrases[m], label, true, g.length); if (r) ids.push(r.id); }
+    }
     const verdict = `${dur.toFixed(0)} s of continuous music${label ? ' · ' + label : ''} · ${notes.length} notes on the top line → ${phrases.length} phrases` + (ids.length ? ` (#${[...new Set(ids)].join(', #')})` : '') + (pick >= 0 && reps[pick] ? ` · the one that came back ${reps[pick] + 1} times was sung` : '');
     A.lastVerdict = verdict; A.lastVerdictT = Date.now();
     if (phrases.length) A.lastNotes = phrases.map(ph => ph.map(n => noteName(n.q ?? Math.round(n.midi), keyUsesFlats(A.key))).join(' ')).join('  |  ');
@@ -1049,7 +1087,7 @@ function musicality(notes) {
   return { score, parts };
 }
 const musLine = m => `musicality ${m.score.toFixed(2)} (` + Object.entries(m.parts).map(([k, v]) => k + ' ' + v.toFixed(1)).join(', ') + ')';
-function learnMotif(notes, label, echoed) {
+function learnMotif(notes, label, echoed, recur = 0) {
   const mus = musicality(notes);
   // phrases that sound like successful music are remembered more strongly (up to twice as strongly)
   const gain = 1 + S.musicalityBoost * clamp((mus.score - 0.4) / 0.5, 0, 1);
@@ -1057,7 +1095,7 @@ function learnMotif(notes, label, echoed) {
   const iois = notes.map((n, i) => i < notes.length - 1 ? notes[i + 1].t - n.t : n.dur);
   const base = median(iois.length > 1 ? iois.slice(0, -1) : iois) || 0.2;
   const toks = notes.slice(0, 24).map((n, i) => ({ iv: i ? clamp(r[i] - r[i - 1], -24, 24) : 0, du: qdur(iois[i] / base) }));
-  nominateGem(toks, r[0], base, mus, label);
+  nominateGem(toks, r[0], base, mus, label, recur);
   const p = plasticity(); const now = Date.now();
   let best = null, bd = 1e9;
   for (const o of ST.motifs) { const d = align(o.toks, toks).d; if (d < bd) { bd = d; best = o; } }
@@ -1529,15 +1567,18 @@ const callHint = e => e instanceof TypeError ? ' (the browser hides the real rea
 let judgingNow = false;
 const GEM_BASE = 10000; // gems appear to the composer as motif ids GEM_BASE + gem id
 const gemAsMotif = g => ({ id: GEM_BASE + g.id, toks: g.toks, first: g.first, tempo: g.tempo, gem: true });
-function nominateGem(toks, first, tempo, mus, label) {
-  if (!S.gemsOn || mus.score < S.gemNominate || toks.length < 4) return;
-  const snap = { toks: toks.map(t => ({ ...t })), first, tempo, mus: mus.score, parts: mus.parts, label, t: Date.now() };
+// recur: how many times this phrase came back within one long listening. A theme is what music returns
+// to, so a phrase that recurs gemRecur times is a gem whatever its musicality score says.
+const recurs = c => S.gemRecur > 0 && (c.recur || 0) >= S.gemRecur;
+function nominateGem(toks, first, tempo, mus, label, recur = 0) {
+  if (!S.gemsOn || toks.length < 4 || (mus.score < S.gemNominate && !recurs({ recur }))) return;
+  const snap = { toks: toks.map(t => ({ ...t })), first, tempo, mus: mus.score, parts: mus.parts, label, t: Date.now(), recur };
   // already a gem? then it is simply heard again
-  for (const g of ST.gems) if (align(g.toks, snap.toks).d < 0.12) { g.heard = (g.heard || 1) + 1; g.last = Date.now(); saveState(); return; }
-  for (const c of ST.gemCands) if (align(c.toks, snap.toks).d < 0.12) { c.heard = (c.heard || 1) + 1; if (snap.mus > c.mus) Object.assign(c, snap, { heard: c.heard }); return; }
-  snap.heard = 1; ST.gemCands.push(snap);
-  ST.gemCands.sort((a, b) => b.mus - a.mus); ST.gemCands.length = Math.min(ST.gemCands.length, 8);
-  log(`candidate gem noted (musicality ${mus.score.toFixed(2)}) — waiting for the judge`);
+  for (const g of ST.gems) if (align(g.toks, snap.toks).d < 0.12) { g.heard = (g.heard || 1) + Math.max(1, recur); g.last = Date.now(); saveState(); return; }
+  for (const c of ST.gemCands) if (align(c.toks, snap.toks).d < 0.12) { c.heard = (c.heard || 1) + 1; c.recur = Math.max(c.recur || 0, recur); if (snap.mus > c.mus) Object.assign(c, snap, { heard: c.heard, recur: c.recur }); return; }
+  snap.heard = Math.max(1, recur); ST.gemCands.push(snap);
+  ST.gemCands.sort((a, b) => (recurs(b) - recurs(a)) || b.mus - a.mus); ST.gemCands.length = Math.min(ST.gemCands.length, 8);
+  log(recurs(snap) ? `candidate gem noted: it came back ${recur} times — it will be kept` : `candidate gem noted (musicality ${mus.score.toFixed(2)}) — waiting for the judge`);
   saveState();
 }
 function mintGem(c, d, source) {
@@ -1558,17 +1599,19 @@ async function judgeGems() {
   judgingNow = true; ST.lastJudge = Date.now();
   const all = ST.gemCands.splice(0, ST.gemCands.length); saveState();
   // very musical phrases become gems whatever the judge thinks; the judge decides everything else
-  const forced = all.filter(c => c.mus >= S.gemPush), cands = all.filter(c => c.mus < S.gemPush);
+  const isForced = c => c.mus >= S.gemPush || recurs(c);
+  const forced = all.filter(isForced), cands = all.filter(c => !isForced(c));
+  const whyKept = c => recurs(c) ? `it came back ${c.recur} times in one listening` : `musicality ${c.mus.toFixed(2)}`;
   try {
     if (!(useServer() || llmKey())) {
       // no model available: only the clearly exceptional are kept, unnamed
-      for (const c of forced) if (ST.gems.length < S.maxGems) mintGem(c, { name: 'unjudged gem', reason: `musicality ${c.mus.toFixed(2)} (no judge model configured)` }, 'musicality');
+      for (const c of forced) if (ST.gems.length < S.maxGems) mintGem(c, { name: 'unjudged gem', reason: `${whyKept(c)} (no judge model configured)` }, recurs(c) ? 'recurrence' : 'musicality');
       return;
     }
     const system = `You are the composing mind of a mechanical songbird in a gallery, modelled on Paul Klee's Twittering Machine. The bird learns melodies from its visitors, but its memory slowly hardens; only phrases you judge to be GEMS are kept forever, exactly as first heard, and quoted in every composition.
 Your task now is to judge new candidate phrases. A gem is a melody memorable enough that a listener would carry it away and hum it later: a hook, a shapely line with a satisfying ending, something with character. The existing gems are shown so you know what the bird already keeps; judge each candidate on its own merits, not by its resemblance to them.
 Judge from the notes alone. Accept only what you genuinely find memorable.${S.judgeBlind ? '' : ' Each candidate also carries a musicality score (0-1) from simple measures of tonality, cadence, contour, rhythm and repetition; treat it as a hint, not a verdict.'}
-Some phrases arrive already accepted ("accepted"): they have been made gems automatically. Do not judge them; give each a name and a one-sentence reason why it works, as you would for a gem you accepted.
+Some phrases arrive already accepted ("accepted"): they have been made gems automatically, either because they are exceptionally shapely or because they kept coming back in the music the bird heard (a theme, a refrain). Do not judge them; give each a name and a one-sentence reason why it works, as you would for a gem you accepted.
 If you recognise a candidate as a known melody (a song, an aria, a theme, a jingle), say which in "known". ${S.allowKnownGems ? 'Known melodies may become gems: the bird has learned them from its visitors all the same.' : 'Known melodies must NOT become gems; only melodies that do not belong to an existing work count.'}
 The collection holds at most ${S.maxGems} gems. If it is full and a candidate is better than an existing gem, you may list existing gem ids in "demote" to make room.
 Respond with JSON only: {"decisions":[{"candidate":string,"verdict":"gem"|"not","name":string (a short evocative title for a gem),"reason":string (one sentence of musical reasoning),"known":string|null}],"named":[{"accepted":string,"name":string,"reason":string,"known":string|null}],"demote":[integer],"thought":string (if any gem was accepted or named, one sentence in the bird's own voice about it, shown to visitors; else "")}` + (S.canon.trim() ? "\n\nThe bird's canon and disposition:\n" + S.canon.trim() : '');
@@ -1586,7 +1629,7 @@ Respond with JSON only: {"decisions":[{"candidate":string,"verdict":"gem"|"not",
     const judgeName = S.provider === 'openai' && !useServer() ? (S.judgeModel.trim() || S.openaiModel) : 'judge';
     forced.forEach((c, i) => {
       const n = (reply.named || []).find(x => parseInt(String(x.accepted).replace(/\D/g, ''), 10) === i + 1) || {};
-      { if (mintGem(c, { name: n.name || 'untitled gem', reason: (n.reason ? n.reason + ' ' : '') + `(kept for its musicality, ${c.mus.toFixed(2)})`, known: n.known }, 'musicality')) minted++; }
+      { if (mintGem(c, { name: n.name || 'untitled gem', reason: (n.reason ? n.reason + ' ' : '') + `(kept because ${whyKept(c)})`, known: n.known }, recurs(c) ? 'recurrence' : 'musicality')) minted++; }
       ST.gemLog.push({ t: Date.now(), verdict: 'forced', name: n.name || null, reason: n.reason || '', known: n.known || null, mus: c.mus });
     });
     (reply.decisions || []).forEach(d => {
@@ -1599,7 +1642,7 @@ Respond with JSON only: {"decisions":[{"candidate":string,"verdict":"gem"|"not",
     if (minted && reply.thought) V.think(String(reply.thought).slice(0, 300));
   } catch (e) {
     // the judge was unreachable: forced gems are kept unnamed, the rest wait for next time
-    for (const c of forced) mintGem(c, { name: 'unnamed gem', reason: `kept for its musicality, ${c.mus.toFixed(2)} (the judge could not be reached)` }, 'musicality');
+    for (const c of forced) mintGem(c, { name: 'unnamed gem', reason: `kept because ${whyKept(c)} (the judge could not be reached)` }, recurs(c) ? 'recurrence' : 'musicality');
     ST.gemCands.push(...cands); ST.gemCands.length = Math.min(ST.gemCands.length, 8);
     log('gem judgement failed: ' + e.message + callHint(e), 'err');
   } finally { judgingNow = false; saveState(); P.gemsDirty = true; }
